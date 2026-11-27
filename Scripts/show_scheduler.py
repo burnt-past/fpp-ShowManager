@@ -386,12 +386,16 @@ def is_blacked_out(date_str, now):
 # Range 0-200 — 100 = normal, 0 = off, 200 = double
 # ---------------------------------------------------------------------------
 
+_LAST_BRIGHTNESS = 100   # last level we set — lets a fade start from where we are
+
 def _set_brightness(value, log_it=True):
+    global _LAST_BRIGHTNESS
     value = max(0, min(200, int(value)))
     try:
         urllib.request.urlopen(
             f"http://localhost/api/plugin-apis/Brightness/{value}", timeout=5
         )
+        _LAST_BRIGHTNESS = value
         if log_it:
             log.info("Brightness set to %d", value)
     except Exception as e:
@@ -808,6 +812,18 @@ class ShowScheduler:
             _set_brightness(level, log_it=False)
             time.sleep(min(1.0, (show_dt - now).total_seconds()))
 
+    def _fade_brightness(self, to_val, secs, rate_hz=12):
+        """Smoothly ramp brightness from wherever it is now to `to_val` over
+        `secs`. Used to fade the lights out alongside the music at show start."""
+        try:
+            frm = _LAST_BRIGHTNESS
+            steps = max(1, int(round(secs * rate_hz)))
+            for i in range(1, steps + 1):
+                _set_brightness(round(frm + (to_val - frm) * i / steps), log_it=False)
+                time.sleep(secs / steps)
+        except Exception as e:
+            log.warning("Brightness fade failed: %s", e)
+
     def _run_postshow_fade(self, an_cfg):
         """When a show ends: snap brightness to 0, then fade back up to the
         normal level over post_show_fade_secs. With no fade time configured,
@@ -888,16 +904,23 @@ class ShowScheduler:
                     fpp_stop_effect(self._bg_effect[1], self._bg_effect[0])
                     self._bg_effect = None
                     time.sleep(0.5)   # let FPP drop the overlay before the snap
-            trigger_dim_restore(an_cfg)   # snap to full brightness as the show begins
-            # Fade the background music OUT before the show, then start the show
-            # and bring the fader up to show level. Doing it in this order means
-            # the show comes in cleanly at show volume — the old order faded the
-            # fader up to show level while the BG music was still playing, so the
-            # background audibly swelled louder just before the show.
-            self._set_level(hw_cfg, 0.0)                 # BG music fades out (~2s)
+            # Fade the lights AND the background music out together, then start
+            # the show and bring both back for showtime. This gives a clean
+            # "fade to black + silence, then the show bursts on" transition:
+            #   - lights fade to 0 (not snapped to normal)
+            #   - BG music fades out (not swelled up to show level)
+            # then the show starts and brightness snaps to normal (its own
+            # sequence drives the lights) with the fader at show volume.
+            fade_secs = 2.0
+            bt = threading.Thread(target=self._fade_brightness,
+                                  args=(0, fade_secs), daemon=True)
+            bt.start()
+            self._set_level(hw_cfg, 0.0)          # BG music fades out (~fade_secs, concurrent)
+            bt.join(timeout=fade_secs + 1)        # let the lights finish fading to black
             if not fpp_start_playlist(playlist):
                 log.error("Playlist start returned failure for '%s' — aborting show", playlist)
                 return
+            trigger_dim_restore(an_cfg)           # lights to normal for the show's own sequence
             # Fader was at 0 (silent) across the playlist swap, so this brings the
             # show in AT show volume rather than ramping it up from nothing.
             self._set_level(hw_cfg, hw_cfg.get("show_level"), secs=0.3)
