@@ -1,0 +1,10 @@
+# Uploaded announcement audio is USER MEDIA stored in this folder. It is not
+# tracked in git, and it must survive plugin updates. FPP's plugin updater (and
+# a manual recovery) run `git clean -fd`, which deletes untracked files — but it
+# SKIPS files matching .gitignore. Ignoring this folder keeps announcements from
+# being wiped on update.
+/announcements/
+
+# Python bytecode from the daemons.
+__pycache__/
+*.pyc
