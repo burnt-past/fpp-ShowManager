@@ -725,9 +725,9 @@ class ShowScheduler:
                 log.error("Unhandled error in %s: %s", fn.__name__, e)
         return wrapper
 
-    def _set_level(self, hw_cfg, level):
-        """Fade the music faders to a configured level (show / idle / background).
-        No-op when the level or mixer IP is not configured."""
+    def _set_level(self, hw_cfg, level, secs=2.0):
+        """Fade the music faders to a configured level (show / idle / background)
+        over `secs` seconds. No-op when the level or mixer IP is not configured."""
         if level is None or level == "":
             return
         try:
@@ -750,7 +750,7 @@ class ShowScheduler:
             cur = float(open(FADER_STATE_FILE).read().strip())
         except Exception:
             cur = self._music_level if self._music_level is not None else fpp_get_volume() / 100.0
-        _fade_faders(ip, ch1, ch2, cur, level, 2.0)
+        _fade_faders(ip, ch1, ch2, cur, level, secs)
         self._music_level = level
         try:
             with open(FADER_STATE_FILE, "w") as f:
@@ -889,10 +889,18 @@ class ShowScheduler:
                     self._bg_effect = None
                     time.sleep(0.5)   # let FPP drop the overlay before the snap
             trigger_dim_restore(an_cfg)   # snap to full brightness as the show begins
-            self._set_level(hw_cfg, hw_cfg.get("show_level"))
+            # Fade the background music OUT before the show, then start the show
+            # and bring the fader up to show level. Doing it in this order means
+            # the show comes in cleanly at show volume — the old order faded the
+            # fader up to show level while the BG music was still playing, so the
+            # background audibly swelled louder just before the show.
+            self._set_level(hw_cfg, 0.0)                 # BG music fades out (~2s)
             if not fpp_start_playlist(playlist):
                 log.error("Playlist start returned failure for '%s' — aborting show", playlist)
                 return
+            # Fader was at 0 (silent) across the playlist swap, so this brings the
+            # show in AT show volume rather than ramping it up from nothing.
+            self._set_level(hw_cfg, hw_cfg.get("show_level"), secs=0.3)
             # Wait up to 30 s for FPP to report our playlist as current.
             # We track the specific playlist name (not global idle) so
             # looping background music can't fool end detection.
