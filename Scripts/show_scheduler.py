@@ -906,14 +906,16 @@ class ShowScheduler:
                     time.sleep(0.5)   # let FPP drop the overlay before the snap
             # Fade the lights AND the background music out together, then start
             # the show and bring both back for showtime. This gives a clean
-            # "fade to black + silence, then the show bursts on" transition:
-            #   - lights fade to 0 (not snapped to normal)
+            # "fade down + silence, then the show bursts on" transition:
+            #   - lights fade to the configured pre-show level (not snapped to
+            #     normal); 100 = stay lit, 0 = full blackout
             #   - BG music fades out (not swelled up to show level)
             # then the show starts and brightness snaps to normal (its own
             # sequence drives the lights) with the fader at show volume.
+            pre_dim = int(an_cfg.get("pre_show_brightness", 20))
             fade_secs = 2.0
             bt = threading.Thread(target=self._fade_brightness,
-                                  args=(0, fade_secs), daemon=True)
+                                  args=(pre_dim, fade_secs), daemon=True)
             bt.start()
             self._set_level(hw_cfg, 0.0)          # BG music fades out (~fade_secs, concurrent)
             bt.join(timeout=fade_secs + 1)        # let the lights finish fading to black
