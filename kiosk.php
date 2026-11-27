@@ -300,8 +300,10 @@ async function kStart(){
   const pl=document.getElementById('k-pl').value||_nextPlaylist();
   if(!pl)return toast('No playlists available','err');
   if(state.disabledUntil)await fetch(AJAX+'&action=set_disabled&mode=off');
-  const r=await fetch(AJAX+'&action=trigger_playlist&playlist='+encodeURIComponent(pl)).then(r=>r.json()).catch(()=>({}));
-  toast(r.ok?('Started "'+pl+'"'):'Start failed','ok');
+  // Full show pipeline (brightness + music fades, show volume, post-show fade),
+  // same as a scheduled show — not a raw FPP start.
+  const r=await fetch(AJAX+'&action=trigger_show&playlist='+encodeURIComponent(pl)).then(r=>r.json()).catch(()=>({}));
+  toast(r.ok?('Starting "'+pl+'"'):'Start failed','ok');
   setTimeout(poll,1200);
 }
 async function kStop(){
