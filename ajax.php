@@ -250,12 +250,31 @@ function sm_build_public_schedule($settings, $schedule) {
         }
     }
 
+    // Blackout windows (quiet hours) by date. A show that falls inside one won't
+    // actually run, so it must be left out of the feed — same rule the scheduler
+    // uses: a whole-day blackout (no times) suppresses the whole date; a timed
+    // blackout suppresses starts within [start_time, end_time] inclusive.
+    $blackouts = [];   // 'YYYY-MM-DD' => [[start,end], ...]
+    foreach (($schedule['entries'] ?? []) as $e) {
+        if (($e['type'] ?? '') !== 'blackout') continue;
+        $d = $e['date'] ?? '';
+        if ($d !== '') $blackouts[$d][] = [$e['start_time'] ?? '', $e['end_time'] ?? ''];
+    }
+    $is_blacked = function ($date, $time) use ($blackouts) {
+        foreach ($blackouts[$date] ?? [] as [$s, $en]) {
+            if ($s === '' && $en === '') return true;                 // whole-day
+            if (($s ?: '00:00') <= $time && $time <= ($en ?: '23:59')) return true;
+        }
+        return false;
+    };
+
     $shows = [];
     $seen  = [];
     foreach ($rows as $e) {
         $date = $e['date'] ?? '';
         $time = $e['time'] ?? '';
         if ($date === '' || $time === '') continue;
+        if ($is_blacked($date, $time)) continue;   // quiet hours — show won't run
         $dt = sm_local_dt("$date $time");
         if ($dt === null) continue;
         $ts = $dt->getTimestamp();
