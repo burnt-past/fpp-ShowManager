@@ -228,7 +228,9 @@ function sm_local_dt($str) {
 function sm_build_public_schedule($settings, $schedule) {
     $cfg  = sm_publish_cfg($settings);
     $now  = time();
-    $horizonDays = 7;
+    // Look a month ahead so the site shows the whole upcoming run, not just
+    // tonight. Capped at 300 entries below (the site's limit).
+    $horizonDays = 31;
     $end  = strtotime('+' . $horizonDays . ' days 23:59:59', $now);
 
     // Collect show entries (manual + rule-generated) for every month the window
@@ -266,6 +268,7 @@ function sm_build_public_schedule($settings, $schedule) {
         $shows[] = ['name' => $name !== '' ? $name : 'Light Show', 'start' => $iso, '_ts' => $ts];
     }
     usort($shows, fn($a, $b) => $a['_ts'] <=> $b['_ts']);
+    if (count($shows) > 300) $shows = array_slice($shows, 0, 300);   // site keeps 300
     foreach ($shows as &$s) unset($s['_ts']);
     unset($s);
 
