@@ -133,6 +133,7 @@ $plJson = json_encode($playlists);
       <button class="sm-tab active" onclick="smTab('status')">Status</button>
       <button class="sm-tab" onclick="smTab('schedule')">Schedule</button>
       <button class="sm-tab" onclick="smTab('background')">Background</button>
+      <button class="sm-tab" onclick="smTab('fixtures')">Fixtures</button>
       <button class="sm-tab" onclick="smTab('announcements')">Announcements</button>
       <button class="sm-tab" onclick="smTab('weather')">Weather</button>
       <button class="sm-tab" onclick="smTab('hardware')">Hardware</button>
@@ -141,6 +142,7 @@ $plJson = json_encode($playlists);
     <div id="sm-status" class="sm-pane"></div>
     <div id="sm-schedule" class="sm-pane" style="display:none"></div>
     <div id="sm-background" class="sm-pane" style="display:none"></div>
+    <div id="sm-fixtures" class="sm-pane" style="display:none"></div>
     <div id="sm-announcements" class="sm-pane" style="display:none"></div>
     <div id="sm-weather" class="sm-pane" style="display:none"></div>
     <div id="sm-hardware" class="sm-pane" style="display:none"></div>
@@ -213,12 +215,12 @@ function _runConfirm(){closeModal();const cb=_confirmCb;_confirmCb=null;if(cb)cb
 
 /* ── TABS ── */
 function smTab(name){
-  document.querySelectorAll('.sm-tab').forEach((b,i)=>b.classList.toggle('active',['status','schedule','background','announcements','weather','hardware','system'][i]===name));
+  document.querySelectorAll('.sm-tab').forEach((b,i)=>b.classList.toggle('active',['status','schedule','background','fixtures','announcements','weather','hardware','system'][i]===name));
   document.querySelectorAll('.sm-pane').forEach(p=>p.style.display='none');
   document.getElementById('sm-'+name).style.display='';
   if(name!=='status'&&statusTimer){clearInterval(statusTimer);statusTimer=null;clearInterval(_cdTimer);_cdTimer=null;}
   if(name!=='weather'&&wxTimer){clearInterval(wxTimer);wxTimer=null;}
-  ({status:loadStatus,schedule:initSchedule,background:loadBackground,announcements:loadAnnouncements,weather:loadWeather,hardware:loadHardware,system:loadSystem})[name]?.();
+  ({status:loadStatus,schedule:initSchedule,background:loadBackground,fixtures:loadLocks,announcements:loadAnnouncements,weather:loadWeather,hardware:loadHardware,system:loadSystem})[name]?.();
 }
 
 /* ── NOW PLAYING STRIP ── */
@@ -388,6 +390,8 @@ function _sysHtml(fpp,xr,running){
   const w=xr.weather;
   if(w) rows.push(['Weather',!w.live?'bad':(w.hold&&w.hold.enforced)?'bad':(w.hold?'idle':'ok'),
     !w.live?'Station offline':(w.hold&&w.hold.enforced)?'Hold active':((w.wind_mph??'—')+' mph · '+(w.temp_f??'—')+'°F')]);
+  const lk=xr.locks;
+  if(lk) rows.push(['Fixtures',lk.on.length?'ok':'idle',lk.on.length?(lk.on.length>2?lk.on.length+' locked on':lk.on.join(', ')):'All off']);
   return rows.map(([l,st,txt])=>`
   <div style="display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--border)">
     <span style="font-size:14px">${l}</span>
@@ -1262,6 +1266,191 @@ async function saveBackground(){
   else toast('Save failed','err');
 }
 
+/* ── FIXTURES TAB (timed fixture locks) ── */
+let lk={config:{locks:[]},state:null,models:[],commands:[],fpp_schedule:[],location:null},lkDirty=false,lkTimer=null;
+const LK_DAYS=['S','M','T','W','T','F','S'],LK_DAYN=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+async function loadLocks(){
+  const el=document.getElementById('sm-fixtures');
+  if(!el.dataset.built)el.innerHTML='<div class="sm-skel" style="height:220px"></div>';
+  await lkFetch(true);
+  if(lkTimer)clearInterval(lkTimer);
+  lkTimer=setInterval(()=>{if(document.getElementById('sm-fixtures').style.display==='none'){clearInterval(lkTimer);lkTimer=null;return;}lkFetch(false);},15000);
+}
+async function lkFetch(full){
+  const j=await fetch(AJAX+'&action=get_locks').then(r=>r.json()).catch(()=>null);
+  if(!j)return;
+  lk.state=j.state;lk.models=j.models||[];lk.commands=j.commands||[];lk.fpp_schedule=j.fpp_schedule||[];lk.location=j.location;
+  if(full||!lkDirty)lk.config=j.config||{locks:[]};
+  if(full||!lkDirty)renderLocks();else _lkChips();
+}
+function _lkPoint(l,which){
+  const p=l[which]||{type:'time',time:'00:00',offset:0},set=`lk.config.locks[${lk.config.locks.indexOf(l)}].${which}`;
+  const sel=['time','sunset','sunrise','dusk','dawn'].map(t=>`<option value="${t}"${p.type===t?' selected':''}>${t==='time'?'Time':t[0].toUpperCase()+t.slice(1)}</option>`).join('');
+  return `<select class="sm-input" style="width:auto" onchange="${set}.type=this.value;lkDirty=true;renderLocks()">${sel}</select>
+    ${p.type==='time'?`<input type="time" class="sm-input" style="width:auto" value="${escH(p.time||'00:00')}" oninput="${set}.time=this.value;lkDirty=true">`
+    :`<input type="number" class="sm-input" style="width:72px" min="-240" max="240" value="${p.offset||0}" oninput="${set}.offset=+this.value||0;lkDirty=true" title="Minutes before (−) or after (+)"><span style="color:var(--sub)">min</span>`}`;
+}
+function _lkCmdArgs(c,path){
+  // Argument inputs for an FPP command, labelled from FPP's own command list.
+  const def=lk.commands.find(x=>x.name===c.command);
+  const args=c.args||[];
+  const specs=def?def.args:args.map((_,i)=>({name:'Arg '+(i+1),type:'string'}));
+  return specs.map((a,k)=>{
+    const v=args[k]??a.default??'';
+    const list=a.contentList&&typeof a.contentList==='object'?Object.values(a.contentList):null;
+    const isModel=/models/.test(a.contentListUrl||'');
+    const on=`oninput="(${path}.args=${path}.args||[])[${k}]=this.value;lkDirty=true"`;
+    let inp;
+    if(a.type==='bool')inp=`<select class="sm-input" ${on.replace('oninput','onchange')}><option${v==='true'||v===true?' selected':''}>true</option><option${v==='false'||v===false?' selected':''}>false</option></select>`;
+    else if(a.type==='color')inp=`<input type="color" class="sm-input" style="width:60px;padding:2px" value="${escH(/^#[0-9a-f]{6}$/i.test(v)?v:'#ffffff')}" ${on}>`;
+    else if(list)inp=`<select class="sm-input" ${on.replace('oninput','onchange')}>${(list.includes(v)?[]:[v]).concat(list).map(o=>`<option${o===v?' selected':''}>${escH(o)}</option>`).join('')}</select>`;
+    else inp=`<input class="sm-input" value="${escH(v)}" ${isModel?'list="lk-models"':''} ${on}>`;
+    return `<label class="sm-lbl" style="margin:0;min-width:140px;flex:1">${escH(a.description||a.name)}${inp}</label>`;
+  }).join('');
+}
+function _lkCmdBox(l,i,which,label){
+  const c=l[which]||{command:'',args:[]},path=`lk.config.locks[${i}].${which}`;
+  const opts='<option value="">'+(which==='off'?'— nothing —':'— pick a command —')+'</option>'+lk.commands.map(x=>`<option${x.name===c.command?' selected':''}>${escH(x.name)}</option>`).join('')+(c.command&&!lk.commands.find(x=>x.name===c.command)?`<option selected>${escH(c.command)}</option>`:'');
+  return `<div style="display:grid;gap:6px"><div style="display:flex;align-items:center;gap:6px;font-size:13px;flex-wrap:wrap"><span style="color:var(--sub);min-width:58px">${label}</span>
+    <select class="sm-input" style="width:auto;max-width:280px" onchange="lk.config.locks[${i}].${which}=this.value?{command:this.value,args:[]}:null;lkDirty=true;renderLocks()">${opts}</select></div>
+    ${c.command?`<div style="display:flex;gap:8px;flex-wrap:wrap">${_lkCmdArgs(c,path)}</div>`:''}</div>`;
+}
+function _lkRow(l,i){
+  const set=f=>`lk.config.locks[${i}].${f}`;
+  const days=l.days||[0,1,2,3,4,5,6];
+  const dayBtns=LK_DAYS.map((d,k)=>`<button class="sm-btn ${days.includes(k)?'solid':'ghost'} sm" style="min-width:30px;padding:4px 0" title="${LK_DAYN[k]}" onclick="lkDay(${i},${k})">${d}</button>`).join('');
+  const models=l.models||[];
+  return `<div style="border:1px solid var(--border);border-radius:10px;padding:12px;display:grid;gap:10px">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <label style="display:flex;align-items:center;gap:6px;font-size:13px"><input type="checkbox" ${l.enabled?'checked':''} onchange="${set('enabled')}=this.checked;lkDirty=true">On</label>
+      <input class="sm-input" style="flex:1;min-width:160px;font-weight:600" placeholder="Name, e.g. Tree floods" value="${escH(l.name||'')}" oninput="${set('name')}=this.value;lkDirty=true">
+      <span id="lk-chip-${escH(l.id)}"></span>
+      <button class="sm-btn danger sm" title="Remove" onclick="lk.config.locks.splice(${i},1);lkDirty=true;renderLocks()">${_ico('trash')}</button>
+    </div>
+    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13px">
+      <span style="color:var(--sub);min-width:58px">Days</span><div style="display:flex;gap:3px">${dayBtns}</div>
+      <span style="color:var(--sub);margin-left:10px">Dates</span>
+      <input type="date" class="sm-input" style="width:auto" value="${escH(l.start_date||'')}" oninput="${set('start_date')}=this.value;lkDirty=true">
+      <span style="color:var(--sub)">to</span>
+      <input type="date" class="sm-input" style="width:auto" value="${escH(l.end_date||'')}" oninput="${set('end_date')}=this.value;lkDirty=true">
+      <span class="sm-hint">(blank = every week)</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13px">
+      <span style="color:var(--sub);min-width:58px">On at</span>${_lkPoint(l,'start')}
+      <span style="color:var(--sub);margin-left:10px">Off at</span>${_lkPoint(l,'end')}
+    </div>
+    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13px">
+      <span style="color:var(--sub);min-width:58px">Action</span>
+      <select class="sm-input" style="width:auto" onchange="${set('kind')}=this.value;lkDirty=true;renderLocks()">
+        <option value="fill"${l.kind!=='command'?' selected':''}>Model: solid color</option>
+        <option value="command"${l.kind==='command'?' selected':''}>Any FPP command</option>
+      </select>
+    </div>
+    ${l.kind!=='command'?`<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-start;font-size:13px">
+      <label class="sm-lbl" style="margin:0;flex:1;min-width:200px">Models${lk.models.length?'':' <span style="color:var(--mut)">(none in FPP — add them under Pixel Overlay Models)</span>'}
+        <select multiple class="sm-input" style="height:${Math.min(6,Math.max(3,lk.models.length))*22+8}px" onchange="${set('models')}=[...this.selectedOptions].map(o=>o.value);lkDirty=true">${lk.models.concat(models.filter(m=>!lk.models.includes(m))).map(m=>`<option${models.includes(m)?' selected':''}>${escH(m)}</option>`).join('')}</select></label>
+      <label class="sm-lbl" style="margin:0">Color<input type="color" class="sm-input" style="width:64px;padding:2px" value="${escH((l.color||'#FFFFFF').slice(0,7))}" oninput="${set('color')}=this.value;lkDirty=true"></label>
+      <label class="sm-lbl" style="margin:0">Layer<select class="sm-input" onchange="${set('state')}=this.value;lkDirty=true">
+        <option value="Enabled"${(l.state||'Enabled')==='Enabled'?' selected':''}>Opaque (overrides show)</option>
+        <option value="Transparent"${l.state==='Transparent'?' selected':''}>Transparent</option>
+        <option value="TransparentRGB"${l.state==='TransparentRGB'?' selected':''}>Transparent RGB</option></select></label>
+      <div class="sm-hint" style="flex-basis:100%">On: fills the models with the color. Off: disables the overlay so the models go back to the show/sequence.</div>
+    </div>`:`${_lkCmdBox(l,i,'on','On')}${_lkCmdBox(l,i,'off','Off')}`}
+    <div style="display:flex;align-items:center;gap:6px 16px;flex-wrap:wrap;font-size:13px">
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" ${l.release_in_show?'checked':''} onchange="${set('release_in_show')}=this.checked;lkDirty=true">Release while a show runs</label>
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" ${l.reapply?'checked':''} onchange="${set('reapply')}=this.checked;lkDirty=true">Re-apply every minute</label>
+      <span style="margin-left:auto;display:flex;gap:6px"><button class="sm-btn ghost sm" title="Run the On command now. It stays on until Test off, or until the scheduler turns it off at the end of an active window." onclick="lkTest(${i},'on')">Test on</button><button class="sm-btn ghost sm" onclick="lkTest(${i},'off')">Test off</button></span>
+    </div>
+  </div>`;
+}
+function lkDay(i,k){const l=lk.config.locks[i];const d=new Set(l.days||[0,1,2,3,4,5,6]);d.has(k)?d.delete(k):d.add(k);l.days=[...d].sort();lkDirty=true;renderLocks();}
+function _lkChips(){
+  const st=lk.state||{};
+  (lk.config.locks||[]).forEach(l=>{
+    const el=document.getElementById('lk-chip-'+l.id);if(!el)return;
+    const s=st[l.id];
+    if(!s){el.innerHTML=lkDirty?'<span class="sm-pill idle">Unsaved</span>':'';return;}
+    el.innerHTML=s.on?`<span class="sm-pill ok">On${s.end?' until '+escH(s.end):''}</span>`
+      :s.reason?`<span class="sm-pill idle">${escH(s.reason)}</span>`
+      :s.next?`<span class="sm-pill idle">Next ${escH(s.next)}</span>`:'<span class="sm-pill idle">Off</span>';
+  });
+}
+function lkAdd(){
+  lk.config.locks.push({id:'l'+Date.now().toString(36),enabled:true,name:'',days:[0,1,2,3,4,5,6],start:{type:'sunset',time:'17:00',offset:0},end:{type:'time',time:'23:00',offset:0},kind:'fill',models:[],color:'#FFFFFF',state:'Enabled',release_in_show:false,reapply:false});
+  lkDirty=true;renderLocks();
+}
+function renderLocks(){
+  const el=document.getElementById('sm-fixtures');el.dataset.built='1';
+  const ls=lk.config.locks||[];
+  const usesSun=ls.some(l=>(l.start&&l.start.type!=='time')||(l.end&&l.end.type!=='time'));
+  const cmdEntries=lk.fpp_schedule.filter(e=>e.enabled);
+  el.innerHTML=`<datalist id="lk-models">${lk.models.map(m=>`<option value="${escH(m)}">`).join('')}</datalist>
+  <div class="sm-card">
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px">
+      <div class="sm-ct" style="margin:0">Fixture locks</div>
+      <span class="sm-hint" style="flex:1;min-width:240px">Hold fixtures on at set times — by clock or sunset/sunrise. Turned off when the window ends, and re-applied automatically after an FPP restart.</span>
+    </div>
+    ${usesSun&&!lk.location?`<div style="font-size:13px;color:var(--amber);margin:6px 0">${_ico('warn')} Sunset/sunrise times need your location — set Latitude/Longitude in FPP Settings.</div>`:''}
+    <div id="lk-list" style="display:grid;gap:10px;margin-top:10px">${ls.length?ls.map(_lkRow).join(''):'<div style="font-size:13px;color:var(--mut)">No locks yet. Add one, or import your lock-on entries from FPP\'s scheduler.</div>'}</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px">
+      <button class="sm-btn ghost sm" onclick="lkAdd()">${_ico('plus')}Add lock</button>
+      <button class="sm-btn ghost sm" onclick="lkImportOpen()" ${lk.fpp_schedule.length?'':'disabled title="No command entries in FPP\'s scheduler"'}>Import from FPP scheduler${cmdEntries.length?' ('+cmdEntries.length+')':''}</button>
+    </div>
+    <div id="lk-import"></div>
+    <div style="border-top:1px solid var(--border);margin-top:14px;padding-top:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <button class="sm-btn solid" onclick="lkSave()">Save fixtures</button>
+      <span class="sm-hint">Checked every 15 s. Locks follow Disable system (all off) but keep running through blackouts.</span>
+    </div>
+  </div>`;
+  _lkChips();
+}
+function _lkFmtPoint(p){return p.type==='time'?p.time:(p.type+(p.offset?(p.offset>0?' +':' ')+p.offset+'m':''));}
+function _lkFmtDays(d){const s=[...d].sort().join(',');return s==='0,1,2,3,4,5,6'?'Every day':s==='1,2,3,4,5'?'Weekdays':s==='0,6'?'Weekends':d.map(x=>LK_DAYN[x]).join(' ');}
+function _lkIsOff(e){return (e.command==='Overlay Model State'&&e.args[1]==='Disabled')||e.command==='Overlay Model Clear';}
+function lkImportOpen(){
+  const box=document.getElementById('lk-import');
+  const es=lk.fpp_schedule;
+  box.innerHTML=`<div style="border:1px solid var(--border);border-radius:10px;padding:12px;margin-top:12px">
+    <div style="font-weight:600;font-size:13px;margin-bottom:6px">Command entries in FPP's scheduler</div>
+    <div class="sm-hint" style="margin-bottom:8px">Matching on/off entries for the same model (fill, then disable/clear) are combined into one lock. Nothing in FPP is changed — after importing and saving, disable these entries in FPP's scheduler so they don't run twice.</div>
+    ${es.map((e,k)=>`<label style="display:flex;gap:8px;align-items:flex-start;font-size:13px;padding:4px 0;border-bottom:1px solid var(--border)"><input type="checkbox" class="lk-imp" value="${k}" ${e.enabled?'checked':''}>
+      <span><b>${escH(e.command)}</b> ${escH(e.args.join(' · '))}<br><span style="color:var(--sub)">${escH(_lkFmtDays(e.days))} · ${escH(_lkFmtPoint(e.start))}${e.start_date||e.end_date?' · '+escH((e.start_date||'…')+' → '+(e.end_date||'…')):''}${e.enabled?'':' · disabled in FPP'}${e.repeat?' · repeating':''}</span></span></label>`).join('')}
+    <div style="display:flex;gap:8px;margin-top:10px"><button class="sm-btn solid sm" onclick="lkImport()">Import selected</button><button class="sm-btn ghost sm" onclick="document.getElementById('lk-import').innerHTML=''">Cancel</button></div>
+  </div>`;
+}
+function lkImport(){
+  const picked=[...document.querySelectorAll('.lk-imp:checked')].map(c=>lk.fpp_schedule[+c.value]);
+  const ons=picked.filter(e=>!_lkIsOff(e)),offs=picked.filter(_lkIsOff);
+  const used=new Set();let n=0;
+  ons.forEach(e=>{
+    const same=d=>[...d].sort().join()===[...e.days].sort().join();
+    const off=offs.find(o=>!used.has(o)&&o.args[0]===e.args[0]&&same(o.days));
+    if(off)used.add(off);
+    const base={id:'l'+Date.now().toString(36)+(n++),enabled:true,name:(/^Overlay/.test(e.command)&&e.args[0])?e.args[0]:e.command,days:e.days,start:e.start,
+      end:off?off.start:e.end,start_date:e.start_date,end_date:e.end_date,release_in_show:false,reapply:false};
+    if(e.command==='Overlay Model Fill'&&e.args.length>=2&&!e.args[0].includes(',')){
+      const color=e.args.length>=3?e.args[2]:e.args[1],state=e.args.length>=3?e.args[1]:'Enabled';
+      lk.config.locks.push({...base,kind:'fill',models:[e.args[0]],color:/^#[0-9a-f]{6}/i.test(color)?color:'#FFFFFF',state:['Enabled','Transparent','TransparentRGB'].includes(state)?state:'Enabled'});
+    }else{
+      lk.config.locks.push({...base,kind:'command',on:{command:e.command,args:e.args},off:off?{command:off.command,args:off.args}:null});
+    }
+  });
+  offs.filter(o=>!used.has(o)).forEach(o=>lk.config.locks.push({id:'l'+Date.now().toString(36)+(n++),enabled:true,name:(o.args[0]||o.command)+' (off)',days:o.days,start:o.start,end:o.end,start_date:o.start_date,end_date:o.end_date,kind:'command',on:{command:o.command,args:o.args},off:null}));
+  lkDirty=true;renderLocks();
+  toast(n?`Imported ${n} lock${n>1?'s':''} — check them, then Save`:'Nothing selected',n?'ok':'err');
+}
+async function lkTest(i,which){
+  const j=await fetch(AJAX+'&action=lock_test',{method:'POST',body:JSON.stringify({lock:lk.config.locks[i],which})}).then(r=>r.json()).catch(()=>({error:'network'}));
+  toast(j.ok?`Ran ${j.command.command}`:(j.error||('FPP said: '+(j.result||'error'))),j.ok?'ok':'err');
+}
+async function lkSave(){
+  const bad=(lk.config.locks||[]).find(l=>l.enabled&&(l.kind==='command'?!(l.on&&l.on.command):!(l.models||[]).length));
+  if(bad){toast('"'+(bad.name||'Lock')+'" needs '+(bad.kind==='command'?'an On command':'at least one model'),'err');return;}
+  const j=await fetch(AJAX+'&action=save_locks',{method:'POST',body:JSON.stringify({locks:lk.config.locks})}).then(r=>r.json()).catch(()=>({error:'network'}));
+  if(j.ok){lkDirty=false;lk.config.locks=j.locks;toast('Fixtures saved — applied within 15 s','ok');renderLocks();setTimeout(()=>lkFetch(false),16000);}
+  else toast(j.error||'Save failed','err');
+}
+
 /* ── HARDWARE TAB ── */
 async function loadHardware(){
   const r=await fetch(AJAX+'&action=get_hardware');
@@ -1334,6 +1523,8 @@ const WX_PRESETS={
   dark:{name:'Not dark yet',metric:'illuminance_lux',op:'>',value:50,clear_value:20,clear_minutes:5,action:'skip',site_paused:false,note:''},
   storm:{name:'Severe wind',metric:'gust_mph',op:'>',value:40,clear_value:25,clear_minutes:20,action:'stop',site_paused:true,note:'Shows paused for high winds'},
   boost:{name:'Twilight boost',metric:'illuminance_lux',op:'>',value:10,clear_value:'',clear_minutes:2,action:'brightness',brightness:120,site_paused:false,note:''},
+  darkfx:{name:'After dark effect',metric:'illuminance_lux',op:'<',value:10,clear_value:30,clear_minutes:5,action:'effect',effect:'',effect_type:'eseq',effect_replace:false,effect_window:false,site_paused:false,note:''},
+  rainfx:{name:'Rain look',metric:'rain_rate_mmh',op:'>',value:0.5,clear_value:0.1,clear_minutes:15,action:'effect',effect:'',effect_type:'eseq',effect_replace:true,effect_window:true,site_paused:false,note:''},
 };
 function _wxCompass(d){return ['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'][Math.round(((d%360)+360)%360/22.5)%16];}
 function _wxNum(v,dp=1){return (v===undefined||v===null||v==='')?'—':(+v).toFixed(dp).replace(/\.0+$/,'');}
@@ -1348,7 +1539,7 @@ async function loadWeather(){
 async function wxFetch(full){
   const j=await fetch(AJAX+'&action=get_weather').then(r=>r.json()).catch(()=>null);
   if(!j)return;
-  wx.reading=j.reading;wx.state=j.state;wx.daemon=j.daemon;wx.metrics=j.metrics||{};
+  wx.reading=j.reading;wx.state=j.state;wx.daemon=j.daemon;wx.metrics=j.metrics||{};wx.effects=j.effects||[];wx.sequences=j.sequences||[];
   if(full||!wxDirty){wx.config=j.config;wx.config.rules=(j.config.rules||[]).map(r=>({site_paused:true,...r}));}
   const el=document.getElementById('sm-weather');
   if(full||!el.dataset.built){renderWeather();}
@@ -1380,12 +1571,12 @@ function _wxEvalHtml(){
   if(c.mode==='off')return '<div style="font-size:13px;color:var(--sub)">Rules are <b>off</b> — readings are shown but nothing is acted on.</div>';
   if(!s)return '<div style="font-size:13px;color:var(--sub)">Waiting for the scheduler to evaluate the rules…</div>';
   if(s.stale)return '<div style="font-size:13px;color:var(--amber)">'+_ico('warn')+' Station offline — rules paused, shows run normally.</div>';
-  const reasons=(s.effect&&s.effect.reasons)||[];
-  if(!reasons.length)return '<div style="font-size:13px;color:var(--mint);font-weight:600">All clear — no weather holds.</div>';
-  const verb=c.mode==='monitor'?'would':'is';
   const e=s.effect||{};
-  const what=[e.stop?'stop the show & background':'',(!e.stop&&e.skip)?'skip scheduled shows':'',e.brightness!=null?'set brightness to '+e.brightness+'%':''].filter(Boolean).join(', ');
-  return `<div style="font-size:13px;font-weight:600;color:${c.mode==='monitor'?'var(--amber)':'var(--red)'}">${c.mode==='monitor'?'Monitor only — ':''}Weather ${verb} ${escH(what)}</div>
+  const reasons=(e.reasons||[]).concat(e.effect_reasons||[]);
+  if(!reasons.length)return '<div style="font-size:13px;color:var(--mint);font-weight:600">All clear — no weather holds.</div>';
+  const fx=(e.effects||[]).map(x=>x.name);
+  const what=[e.stop?'stop the show & background':'',(!e.stop&&e.skip)?'skip scheduled shows':'',e.brightness!=null?'set brightness to '+e.brightness+'%':'',fx.length?'run '+fx.join(', '):''].filter(Boolean).join(', ');
+  return `<div style="font-size:13px;font-weight:600;color:${c.mode==='monitor'?'var(--amber)':'var(--red)'}">${c.mode==='monitor'?'Monitor only — weather would '+escH(what):'Weather active — '+escH(what)}</div>
     <ul style="margin:6px 0 0 18px;padding:0;font-size:13px">${reasons.map(x=>'<li>'+escH(x)+'</li>').join('')}</ul>
     ${e.site_paused&&c.mode==='enforce'?'<div class="sm-hint" style="margin-top:6px">Website shows "paused"'+(e.note?': '+escH(e.note):'')+'</div>':''}`;
 }
@@ -1414,16 +1605,25 @@ function _wxRuleRow(r,i){
         <option value="skip"${r.action==='skip'?' selected':''}>Skip scheduled shows</option>
         <option value="stop"${r.action==='stop'?' selected':''}>Stop show &amp; background</option>
         <option value="brightness"${r.action==='brightness'?' selected':''}>Set brightness</option>
+        <option value="effect"${r.action==='effect'?' selected':''}>Run background effect</option>
       </select>
       ${r.action==='brightness'?`<input type="number" min="0" max="200" class="sm-input" style="width:80px" value="${r.brightness??60}" oninput="${set('brightness')}=this.value;wxDirty=true"><span style="color:var(--sub)">%</span>`:''}
+      ${r.action==='effect'?`<select class="sm-input" style="width:auto;max-width:240px" onchange="const v=this.value,k=v.indexOf('|');${set('effect_type')}=k>=0?v.slice(0,k):'eseq';${set('effect')}=k>=0?v.slice(k+1):'';wxDirty=true">${effOptions(wx.effects,wx.sequences,r.effect_type||'eseq',r.effect||'')}</select>`:''}
     </div>
+    ${r.action==='effect'?`<div style="display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;font-size:13px">
+      <select class="sm-input" style="width:auto" onchange="${set('effect_replace')}=this.value==='1';wxDirty=true">
+        <option value="1"${r.effect_replace?' selected':''}>Instead of the scheduled background effect</option>
+        <option value="0"${!r.effect_replace?' selected':''}>On top of the scheduled background effect</option>
+      </select>
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" ${r.effect_window?'checked':''} onchange="${set('effect_window')}=this.checked;wxDirty=true">Only during background effect hours</label>
+    </div>`:''}
     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13px">
       <span style="color:var(--sub)">Clears when ${isWet?'dry':'back '+clearDir}</span>
       ${isWet?'':`<input type="number" step="any" class="sm-input" style="width:90px" placeholder="${escH(String(r.value??''))}" value="${r.clear_value??''}" oninput="${set('clear_value')}=this.value;wxDirty=true"><span style="color:var(--sub)">${escH(unit)}</span>`}
       <span style="color:var(--sub)">for</span>
       <input type="number" min="0" max="240" class="sm-input" style="width:70px" value="${r.clear_minutes??10}" oninput="${set('clear_minutes')}=this.value;wxDirty=true"><span style="color:var(--sub)">min</span>
     </div>
-    ${r.action!=='brightness'?`<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px">
+    ${(r.action==='skip'||r.action==='stop')?`<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px">
       <label style="display:flex;align-items:center;gap:6px;white-space:nowrap"><input type="checkbox" ${r.site_paused?'checked':''} onchange="${set('site_paused')}=this.checked;wxDirty=true">Show "paused" on website</label>
       <input class="sm-input" style="flex:1;min-width:180px" placeholder="Note for visitors, e.g. Shows paused for high winds" value="${escH(r.note||'')}" oninput="${set('note')}=this.value;wxDirty=true">
     </div>`:''}
@@ -1486,13 +1686,15 @@ function renderWeather(){
           <button class="sm-btn ghost sm" onclick="wxAddRule('dark')">${_ico('plus')}Not dark yet</button>
           <button class="sm-btn ghost sm" onclick="wxAddRule('storm')">${_ico('plus')}Severe wind</button>
           <button class="sm-btn ghost sm" onclick="wxAddRule('boost')">${_ico('plus')}Twilight boost</button>
+          <button class="sm-btn ghost sm" onclick="wxAddRule('darkfx')">${_ico('plus')}After dark effect</button>
+          <button class="sm-btn ghost sm" onclick="wxAddRule('rainfx')">${_ico('plus')}Rain effect</button>
           <button class="sm-btn ghost sm" onclick="wxAddRule('')">${_ico('plus')}Custom</button>
         </div>
       </div>
     </div>
     <div style="border-top:1px solid var(--border);margin-top:16px;padding-top:14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
       <button class="sm-btn solid" onclick="wxSave()">Save weather settings</button>
-      <span class="sm-hint">When several rules are active at once, Stop beats Skip, and the lowest brightness wins.</span>
+      <span class="sm-hint">When several rules are active at once, Stop beats Skip, the lowest brightness wins, and every active effect runs (Stop turns effects off too).</span>
     </div>
   </div>`;
   _wxRenderRules();
@@ -1508,6 +1710,8 @@ async function wxScan(){
 }
 async function wxSave(){
   const c=wx.config;
+  const noFx=(c.rules||[]).find(r=>r.enabled&&r.action==='effect'&&!r.effect);
+  if(noFx){toast('Pick an effect for "'+(noFx.name||'effect rule')+'"','err');return;}
   const body={mac:c.mac||'',mode:c.mode,stale_minutes:+c.stale_minutes||5,rules:(c.rules||[]).map(r=>({...r,value:r.value===''?0:+r.value,clear_value:(r.clear_value===''||r.clear_value==null)?'':+r.clear_value,clear_minutes:+r.clear_minutes||0,brightness:+r.brightness||0}))};
   const j=await fetch(AJAX+'&action=save_weather',{method:'POST',body:JSON.stringify(body)}).then(r=>r.json()).catch(()=>({error:'network'}));
   if(j.ok){wxDirty=false;toast('Weather settings saved','ok');wxFetch(true);}else toast(j.error||'Save failed','err');

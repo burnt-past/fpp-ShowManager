@@ -239,6 +239,9 @@ function sm_weather_summary($settings) {
         'temp_f'        => $r['temp_f'] ?? null,
         'rain_rate_mmh' => $r['rain_rate_mmh'] ?? null,
         'lux'           => $r['illuminance_lux'] ?? null,
+        // Weather-triggered background effects (only act in Enforce).
+        'effects'       => array_map(fn($e) => $e['name'] ?? '', $eff['effects'] ?? []),
+        'effect_reasons'=> $eff['effect_reasons'] ?? [],
         'hold'          => $why ? [
             'enforced'   => $wc['mode'] === 'enforce',
             'skip'       => !empty($eff['skip']),
@@ -247,6 +250,114 @@ function sm_weather_summary($settings) {
             'reasons'    => $why,
         ] : null,
     ];
+}
+
+// ── Fixture locks ───────────────────────────────────────────────────────────
+// Timed FPP commands held by the scheduler (Scripts/show_scheduler.py
+// _locks_loop): ON when the window opens, OFF when it closes, re-applied after
+// an fppd restart. Replaces FPP-scheduler command entries for lock-on fixtures.
+function sm_locks_path($settings) {
+    return $settings['configDirectory'] . '/ShowManagerLocks.config';
+}
+function sm_locks_cfg($settings) {
+    $f = sm_locks_path($settings);
+    $c = file_exists($f) ? (json_decode(file_get_contents($f), true) ?: []) : [];
+    return $c + ['locks' => []];
+}
+function sm_lock_point($p) {
+    $p = is_array($p) ? $p : [];
+    $type = $p['type'] ?? 'time';
+    if (!in_array($type, ['time', 'sunrise', 'sunset', 'dawn', 'dusk'], true)) $type = 'time';
+    $time = preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', (string)($p['time'] ?? '')) ? $p['time'] : '00:00';
+    return ['type' => $type, 'time' => $time, 'offset' => max(-240, min(240, (int)($p['offset'] ?? 0)))];
+}
+function sm_lock_cmd($c) {
+    if (!is_array($c)) return null;
+    $cmd = mb_substr(trim((string)($c['command'] ?? '')), 0, 80);
+    if ($cmd === '') return null;
+    $args = [];
+    foreach (array_slice((array)($c['args'] ?? []), 0, 20) as $a) $args[] = mb_substr((string)$a, 0, 500);
+    return ['command' => $cmd, 'args' => $args];
+}
+// Sanitize one lock from the UI and derive its ON/OFF commands.
+function sm_lock_clean($l) {
+    if (!is_array($l)) return null;
+    $kind = ($l['kind'] ?? 'fill') === 'command' ? 'command' : 'fill';
+    $days = array_values(array_unique(array_filter(array_map('intval', (array)($l['days'] ?? [0,1,2,3,4,5,6])), fn($d) => $d >= 0 && $d <= 6)));
+    $date = fn($v) => preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)$v) ? $v : '';
+    $out = [
+        'id'              => preg_replace('/[^A-Za-z0-9_-]/', '', (string)($l['id'] ?? '')) ?: uniqid('l'),
+        'enabled'         => !empty($l['enabled']),
+        'name'            => mb_substr(trim((string)($l['name'] ?? '')), 0, 60),
+        'days'            => $days,
+        'start'           => sm_lock_point($l['start'] ?? []),
+        'end'             => sm_lock_point($l['end'] ?? []),
+        'start_date'      => $date($l['start_date'] ?? ''),
+        'end_date'        => $date($l['end_date'] ?? ''),
+        'kind'            => $kind,
+        'release_in_show' => !empty($l['release_in_show']),
+        'reapply'         => !empty($l['reapply']),
+    ];
+    if ($kind === 'fill') {
+        $models = [];
+        foreach ((array)($l['models'] ?? []) as $m) { $m = trim((string)$m); if ($m !== '' && strpos($m, ',') === false) $models[] = mb_substr($m, 0, 100); }
+        $color = preg_match('/^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/', (string)($l['color'] ?? '')) ? strtoupper($l['color']) : '#FFFFFF';
+        $state = in_array($l['state'] ?? 'Enabled', ['Enabled', 'Transparent', 'TransparentRGB'], true) ? $l['state'] : 'Enabled';
+        $out += ['models' => $models, 'color' => $color, 'state' => $state];
+        $list = implode(',', $models);
+        $out['on']  = $models ? ['command' => 'Overlay Model Fill', 'args' => [$list, $state, $color]] : null;
+        $out['off'] = $models ? ['command' => 'Overlay Model State', 'args' => [$list, 'Disabled']] : null;
+    } else {
+        $out['on']  = sm_lock_cmd($l['on'] ?? null);
+        $out['off'] = sm_lock_cmd($l['off'] ?? null);
+    }
+    return $out;
+}
+// FPP-scheduler command entries, for "Import from FPP scheduler".
+function sm_fpp_sched_commands($settings) {
+    $raw = json_decode(@file_get_contents($settings['configDirectory'] . '/schedule.json') ?: '[]', true);
+    $list = isset($raw['schedule']) ? $raw['schedule'] : (is_array($raw) ? $raw : []);
+    $dayMap = [7 => [0,1,2,3,4,5,6], 8 => [1,2,3,4,5], 9 => [0,6], 10 => [1,3,5], 11 => [2,4],
+               12 => [0,1,2,3,4], 13 => [5,6], 14 => [0,1,2,3,4,5,6], 15 => [0,1,2,3,4,5,6]];
+    $sun = ['SunRise' => 'sunrise', 'SunSet' => 'sunset', 'Dawn' => 'dawn', 'Dusk' => 'dusk'];
+    $pt = function ($t, $off) use ($sun) {
+        if (isset($sun[$t])) return ['type' => $sun[$t], 'time' => '00:00', 'offset' => (int)$off];
+        return ['type' => 'time', 'time' => substr((string)$t, 0, 5), 'offset' => 0];
+    };
+    $out = [];
+    foreach ($list as $i => $e) {
+        if (!is_array($e) || empty($e['command'])) continue;
+        $d = (int)($e['day'] ?? 7);
+        if ($d & 0x10000) {
+            $days = [];
+            for ($w = 0; $w < 7; $w++) if ($d & (0x4000 >> $w)) $days[] = $w;
+        } else {
+            $days = $d >= 0 && $d <= 6 ? [$d] : ($dayMap[$d] ?? [0,1,2,3,4,5,6]);
+        }
+        $sd = (string)($e['startDate'] ?? ''); $ed = (string)($e['endDate'] ?? '');
+        $out[] = [
+            'index'      => $i,
+            'enabled'    => !empty($e['enabled']),
+            'command'    => (string)$e['command'],
+            'args'       => array_map('strval', (array)($e['args'] ?? [])),
+            'days'       => $days,
+            'start'      => $pt($e['startTime'] ?? '00:00:00', $e['startTimeOffset'] ?? 0),
+            'end'        => $pt($e['endTime'] ?? '00:00:00', $e['endTimeOffset'] ?? 0),
+            'start_date' => preg_match('/^\d{4}-\d{2}-\d{2}$/', $sd) && $sd !== '2019-01-01' ? $sd : '',
+            'end_date'   => preg_match('/^\d{4}-\d{2}-\d{2}$/', $ed) && $ed < '2099-01-01' ? $ed : '',
+            'repeat'     => (int)($e['repeat'] ?? 0),
+        ];
+    }
+    return $out;
+}
+function sm_fpp_command($cmd) {
+    $ctx = stream_context_create(['http' => ['method' => 'POST', 'timeout' => 5, 'ignore_errors' => true,
+        'header' => "Content-Type: application/json\r\n",
+        'content' => json_encode(['command' => $cmd['command'], 'args' => $cmd['args'], 'multisyncCommand' => false])]]);
+    $res = @file_get_contents('http://localhost/api/command', false, $ctx);
+    $code = 0;
+    foreach ($http_response_header ?? [] as $h) if (preg_match('#^HTTP/\S+\s+(\d+)#', $h, $m)) $code = (int)$m[1];
+    return ['ok' => $res !== false && $code < 400, 'result' => is_string($res) ? mb_substr($res, 0, 300) : ''];
 }
 
 // Resolve the box's local timezone so each show's ISO offset is correct across
@@ -442,6 +553,14 @@ switch ($_GET['action'] ?? '') {
             'announce_vol'      => isset($hwcfg['announce_vol']) ? (float)$hwcfg['announce_vol'] : 0.75,
             'running_effects'   => sm_running_effects(),
             'weather'           => sm_weather_summary($settings),
+            'locks'             => (function () use ($settings) {
+                $lc = sm_locks_cfg($settings);
+                if (!$lc['locks']) return null;
+                $st = json_decode(@file_get_contents('/tmp/showmanager_locks_state.json') ?: 'null', true);
+                $on = [];
+                foreach ($lc['locks'] as $l) if (!empty($st['locks'][$l['id']]['on'])) $on[] = $l['name'] ?: 'Lock';
+                return ['total' => count($lc['locks']), 'on' => $on];
+            })(),
         ]);
         break;
 
@@ -1240,6 +1359,9 @@ switch ($_GET['action'] ?? '') {
             'state'   => is_array($state) ? $state : null,
             'daemon'  => (int)shell_exec('pgrep -fc "[w]eather_ble.py" 2>/dev/null') > 0,
             'metrics' => SM_WEATHER_METRICS,
+            // Overlay content for "Run background effect" rules.
+            'effects'   => json_decode(@file_get_contents('http://localhost/api/effects') ?: '[]', true) ?: [],
+            'sequences' => json_decode(@file_get_contents('http://localhost/api/sequence') ?: '[]', true) ?: [],
         ]);
         break;
 
@@ -1260,7 +1382,7 @@ switch ($_GET['action'] ?? '') {
             $metric = $r['metric'] ?? '';
             if (!isset(SM_WEATHER_METRICS[$metric])) continue;
             $action = $r['action'] ?? 'skip';
-            if (!in_array($action, ['skip', 'stop', 'brightness'], true)) $action = 'skip';
+            if (!in_array($action, ['skip', 'stop', 'brightness', 'effect'], true)) $action = 'skip';
             $cv = $r['clear_value'] ?? '';
             $rules[] = [
                 'id'            => preg_replace('/[^A-Za-z0-9_-]/', '', (string)($r['id'] ?? '')) ?: uniqid('w'),
@@ -1273,8 +1395,12 @@ switch ($_GET['action'] ?? '') {
                 'clear_minutes' => max(0, min(240, (int)($r['clear_minutes'] ?? 10))),
                 'action'        => $action,
                 'brightness'    => max(0, min(200, (int)($r['brightness'] ?? 60))),
-                // Brightness rules never flip the website banner.
-                'site_paused'   => $action !== 'brightness' && !empty($r['site_paused']),
+                // Only skip/stop rules flip the website banner.
+                'site_paused'   => in_array($action, ['skip', 'stop'], true) && !empty($r['site_paused']),
+                'effect'        => $action === 'effect' ? mb_substr(trim((string)($r['effect'] ?? '')), 0, 120) : '',
+                'effect_type'   => ($r['effect_type'] ?? 'eseq') === 'fseq' ? 'fseq' : 'eseq',
+                'effect_replace'=> !empty($r['effect_replace']),
+                'effect_window' => !empty($r['effect_window']),
                 'note'          => mb_substr(trim((string)($r['note'] ?? '')), 0, 120),
             ];
         }
@@ -1292,6 +1418,56 @@ switch ($_GET['action'] ?? '') {
         $out = shell_exec('timeout 20 python3 ' . escapeshellarg(__DIR__ . '/Scripts/weather_ble.py') . ' --scan 2>/dev/null');
         $j = json_decode($out ?: '', true);
         echo json_encode(is_array($j) ? $j : ['error' => 'Scan failed — is Bluetooth on and python3-bleak installed?', 'devices' => []]);
+        break;
+
+    case 'get_locks':
+        // Locks + what the scheduler currently holds + pick-lists for the editor.
+        $state = json_decode(@file_get_contents('/tmp/showmanager_locks_state.json') ?: 'null', true);
+        $models = json_decode(@file_get_contents('http://localhost/api/models?simple=true') ?: '[]', true) ?: [];
+        $cmds = [];
+        foreach ((json_decode(@file_get_contents('http://localhost/api/commands') ?: '[]', true) ?: []) as $c) {
+            if (!is_array($c) || empty($c['name'])) continue;
+            $args = [];
+            foreach ((array)($c['args'] ?? []) as $a) {
+                if (!is_array($a)) continue;
+                $args[] = ['name' => $a['name'] ?? '', 'description' => $a['description'] ?? ($a['name'] ?? ''),
+                           'type' => $a['type'] ?? 'string', 'contentList' => $a['contentList'] ?? null,
+                           'contentListUrl' => $a['contentListUrl'] ?? null, 'default' => $a['default'] ?? ''];
+            }
+            $cmds[] = ['name' => $c['name'], 'args' => $args];
+        }
+        $lat = null;
+        $fs = @file_get_contents('/home/fpp/media/settings') ?: '';
+        if (preg_match('/^Latitude\s*=\s*"?(-?[\d.]+)/m', $fs, $m1) && preg_match('/^Longitude\s*=\s*"?(-?[\d.]+)/m', $fs, $m2)) $lat = [(float)$m1[1], (float)$m2[1]];
+        echo json_encode([
+            'config'   => sm_locks_cfg($settings),
+            'state'    => is_array($state) && (time() - (float)($state['ts'] ?? 0)) < 120 ? $state['locks'] ?? [] : null,
+            'models'   => array_values(array_filter(array_map(fn($m) => is_array($m) ? ($m['Name'] ?? $m['name'] ?? '') : (string)$m, $models))),
+            'commands' => $cmds,
+            'fpp_schedule' => sm_fpp_sched_commands($settings),
+            'location' => $lat,
+        ]);
+        break;
+
+    case 'save_locks':
+        $body = json_decode(file_get_contents('php://input'), true) ?: [];
+        $locks = [];
+        foreach (array_slice((array)($body['locks'] ?? []), 0, 100) as $l) {
+            $c = sm_lock_clean($l);
+            if ($c) $locks[] = $c;
+        }
+        file_put_contents(sm_locks_path($settings), json_encode(['locks' => $locks], JSON_PRETTY_PRINT));
+        echo json_encode(['ok' => true, 'locks' => $locks]);
+        break;
+
+    case 'lock_test':
+        // Run a lock's ON or OFF command right now (setup aid). The scheduler
+        // keeps holding the scheduled state at its next check (~15 s).
+        $body = json_decode(file_get_contents('php://input'), true) ?: [];
+        $c = sm_lock_clean($body['lock'] ?? null);
+        $cmd = $c ? (($body['which'] ?? 'on') === 'off' ? $c['off'] : $c['on']) : null;
+        if (!$cmd) { http_response_code(400); echo json_encode(['error' => 'Nothing to run — pick a model or command first']); break; }
+        echo json_encode(sm_fpp_command($cmd) + ['command' => $cmd]);
         break;
 
     default:

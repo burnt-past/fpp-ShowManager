@@ -49,6 +49,9 @@ PUBLISH_CONFIG   = "/home/fpp/media/config/ShowManagerPublish.config"
 WEATHER_CONFIG   = "/home/fpp/media/config/ShowManagerWeather.config"
 WEATHER_READING  = "/tmp/showmanager_weather.json"        # written by weather_ble.py
 WEATHER_STATE    = "/tmp/showmanager_weather_state.json"  # rule evaluation, for UI/website
+LOCKS_CONFIG     = "/home/fpp/media/config/ShowManagerLocks.config"
+LOCKS_STATE      = "/tmp/showmanager_locks_state.json"     # which locks are applied, for UI
+FPP_SETTINGS     = "/home/fpp/media/settings"               # FPP's own settings (lat/long)
 FEED_PORT_DEFAULT = 8088
 PAUSE_SYNC_FLAG  = "/tmp/xr18_pause_sync"
 FADER_STATE_FILE = "/tmp/xr18_current_fader"
@@ -366,6 +369,123 @@ def in_window(now, start_str, end_str):
     if s < e:
         return s <= t < e
     return t >= s or t < e     # wraps midnight
+
+def fpp_run_command(command, args):
+    """Run any FPP command (same thing FPP's scheduler does for a command entry)."""
+    res = _fpp("/api/command", method="POST",
+               body={"command": command, "args": [str(a) for a in (args or [])],
+                     "multisyncCommand": False})
+    if res is None:
+        log.error("FPP command failed: %s %s", command, args)
+    return res is not None
+
+
+_LATLON = {"t": 0, "v": None}
+
+def _lat_lon():
+    """(lat, lon) from FPP's settings (Status/Config → Location), cached 10 min."""
+    if time.time() - _LATLON["t"] < 600:
+        return _LATLON["v"]
+    v = None
+    try:
+        vals = {}
+        with open(FPP_SETTINGS) as f:
+            for line in f:
+                if "=" in line:
+                    k, _, val = line.partition("=")
+                    vals[k.strip()] = val.strip().strip('"')
+        v = (float(vals["Latitude"]), float(vals["Longitude"]))
+    except Exception:
+        v = None
+    _LATLON.update(t=time.time(), v=v)
+    return v
+
+
+def sun_time(date, which, latlon):
+    """Local datetime of sunrise/sunset/dawn/dusk (civil) on date, or None
+    (no location set, or polar day/night). NOAA's simplified algorithm —
+    accurate to about a minute, plenty for turning lights on."""
+    if not latlon:
+        return None
+    import math
+    lat, lon = latlon
+    zen = {"sunrise": 90.833, "sunset": 90.833, "dawn": 96.0, "dusk": 96.0}[which]
+    rising = which in ("sunrise", "dawn")
+    n = date.timetuple().tm_yday
+    lng_hour = lon / 15.0
+    t = n + ((6 if rising else 18) - lng_hour) / 24.0
+    m = 0.9856 * t - 3.289
+    l = (m + 1.916 * math.sin(math.radians(m)) + 0.020 * math.sin(math.radians(2 * m)) + 282.634) % 360
+    ra = math.degrees(math.atan(0.91764 * math.tan(math.radians(l)))) % 360
+    ra = (ra + (math.floor(l / 90) * 90 - math.floor(ra / 90) * 90)) / 15.0
+    sin_dec = 0.39782 * math.sin(math.radians(l))
+    cos_dec = math.cos(math.asin(sin_dec))
+    cos_h = (math.cos(math.radians(zen)) - sin_dec * math.sin(math.radians(lat))) / (cos_dec * math.cos(math.radians(lat)))
+    if cos_h > 1 or cos_h < -1:
+        return None
+    h = (360 - math.degrees(math.acos(cos_h))) if rising else math.degrees(math.acos(cos_h))
+    ut = (h / 15.0 + ra - 0.06571 * t - 6.622 - lng_hour) % 24
+    utc = datetime.datetime.combine(date, datetime.time(0), tzinfo=datetime.timezone.utc) + datetime.timedelta(hours=ut)
+    # The UT hour can belong to the neighbouring UTC day; pick the instant
+    # whose local date is the requested one.
+    for shift in (0, -1, 1):
+        loc = (utc + datetime.timedelta(days=shift)).astimezone().replace(tzinfo=None)
+        if loc.date() == date:
+            return loc
+    return utc.astimezone().replace(tzinfo=None)
+
+
+def _lock_point(p, date, latlon):
+    """A lock's start/end point ({type, time, offset}) on a date → datetime."""
+    p = p or {}
+    typ = p.get("type", "time")
+    if typ in ("sunrise", "sunset", "dawn", "dusk"):
+        base = sun_time(date, typ, latlon)
+        if base is None:
+            return None
+        return base + datetime.timedelta(minutes=int(p.get("offset", 0) or 0))
+    try:
+        t = datetime.time.fromisoformat(p.get("time") or "00:00")
+    except ValueError:
+        return None
+    return datetime.datetime.combine(date, t)
+
+
+def lock_window(lock, now, latlon):
+    """Is the lock's window open now? Windows that cross midnight belong to
+    the day they start on (days/date range are checked on that day). Equal
+    start and end means all day. Returns {active, start, end, next} with
+    HH:MM strings for the UI."""
+    days = lock.get("days")
+    days = set(range(7)) if days is None else {int(d) for d in days}   # [] = never
+    sd, ed = lock.get("start_date") or "", lock.get("end_date") or ""
+    def ok(d):
+        ds = d.isoformat()
+        return ((d.weekday() + 1) % 7 in days and (not sd or ds >= sd) and (not ed or ds <= ed))
+    def span(d):
+        s = _lock_point(lock.get("start"), d, latlon)
+        e = _lock_point(lock.get("end"), d, latlon)
+        if s is None or e is None:
+            return None
+        if e <= s:
+            e += datetime.timedelta(days=1)
+        return s, e
+    out = {"active": False, "start": "", "end": "", "next": ""}
+    today = now.date()
+    for d in (today - datetime.timedelta(days=1), today):
+        sp = span(d) if ok(d) else None
+        if sp and sp[0] <= now < sp[1]:
+            out.update(active=True, start=sp[0].strftime("%H:%M"), end=sp[1].strftime("%H:%M"))
+            return out
+    for i in range(0, 8):
+        d = today + datetime.timedelta(days=i)
+        sp = span(d) if ok(d) else None
+        if sp and sp[0] > now:
+            out["next"] = sp[0].strftime("%a %H:%M" if i else "%H:%M")
+            out.update(start=sp[0].strftime("%H:%M"), end=sp[1].strftime("%H:%M"))
+            break
+    return out
+
 
 def is_blacked_out(date_str, now):
     """True if the display should be dark right now — a whole-day blackout,
@@ -738,7 +858,7 @@ class ShowScheduler:
         self._in_show  = threading.Event()
         self._fade_busy = threading.Event()   # a pre/post-show brightness fade is running
         self._last_daytime_announce = 0.0
-        self._bg_effect = None       # (kind, name) of the effect we started, or None
+        self._bg_effects = {}        # name -> kind for every overlay effect we started
         self._bg_lock   = threading.Lock()
         self._music_level = None     # current music-fader level we've set (plugin owns it)
 
@@ -964,9 +1084,10 @@ class ShowScheduler:
             # we snap to full brightness, so the show's own lighting takes over
             # cleanly (no bright flash of the leftover overlay).
             with self._bg_lock:
-                if self._bg_effect:
-                    fpp_stop_effect(self._bg_effect[1], self._bg_effect[0])
-                    self._bg_effect = None
+                if self._bg_effects:
+                    for n, k in list(self._bg_effects.items()):
+                        fpp_stop_effect(n, k)
+                    self._bg_effects.clear()
                     time.sleep(0.5)   # let FPP drop the overlay before the snap
             # Fade the lights AND the background music out together, then start
             # the show and bring both back for showtime. This gives a clean
@@ -1080,41 +1201,52 @@ class ShowScheduler:
                 fpp_stop()
 
             # --- background effect (lighting): overlay, ignores blackout ---
+            # The scheduled effect, plus any effects weather rules ask for
+            # (e.g. "after dark" by lux, or a rain look). A weather effect can
+            # replace the scheduled one or layer on top, and can be limited to
+            # the background-effect window.
             eff  = effect.get("effect", "")
             kind = effect.get("type", "eseq")
-            want_effect = bool(
-                effect.get("enabled") and eff and not off and not show
-                and in_window(now, effect.get("start", "00:00"), effect.get("end", "00:00"))
-            )
-            if want_effect:
-                # Start/restart when our target changed OR when fppd isn't
-                # actually running the effect. fppd clears all effects on its own
-                # restart, so checking ground truth (not just our in-memory flag)
-                # makes the background effect self-heal after an fppd restart
-                # instead of staying dark until the window toggles.
-                running = fpp_running_effects()
-                if self._bg_effect != (kind, eff) or eff not in running:
-                    # Clear a different effect we previously started.
-                    if self._bg_effect and self._bg_effect[1] != eff:
-                        fpp_stop_effect(self._bg_effect[1], self._bg_effect[0])
-                    # Never stack two copies — stop only if it's actually running.
-                    if eff in running:
-                        fpp_stop_effect(eff, kind)
-                        time.sleep(0.3)   # let fppd drop the old instance first
-                    fpp_start_effect(eff, kind)
-                    self._bg_effect = (kind, eff)
-                status["effect"] = eff
-            else:
-                # Not wanted now — stop what we started, and also clear an
-                # orphaned copy of our configured effect that fppd is still
-                # running (e.g. left over from a restart or a failed stop) so it
-                # doesn't stay on past its window.
-                if self._bg_effect:
-                    fpp_stop_effect(self._bg_effect[1], self._bg_effect[0])
-                    self._bg_effect = None
-                elif eff and not show and eff in fpp_running_effects():
-                    log.info("Stopping orphaned background effect '%s' (out of window)", eff)
-                    fpp_stop_effect(eff, kind)
+            in_fx_window = in_window(now, effect.get("start", "00:00"), effect.get("end", "00:00"))
+            want_effect = bool(effect.get("enabled") and eff and not off and not show and in_fx_window)
+            wx_fx = []
+            if not off and not show:
+                for w in weather_effect().get("effects", []):
+                    if w.get("name") and (not w.get("window") or in_fx_window):
+                        wx_fx.append(w)
+            desired = []
+            if want_effect and not any(w.get("replace") for w in wx_fx):
+                desired.append((kind, eff))
+            for w in wx_fx:
+                pair = (w.get("type") or "eseq", w["name"])
+                if all(pair[1] != d[1] for d in desired):
+                    desired.append(pair)
+            want_names = {n for _, n in desired}
+
+            running = fpp_running_effects() if (desired or self._bg_effects or eff) else []
+            # Stop what we started that isn't wanted any more.
+            for n, k in list(self._bg_effects.items()):
+                if n not in want_names:
+                    fpp_stop_effect(n, k)
+                    del self._bg_effects[n]
+                    running = [x for x in running if x != n]
+            # Start/restart what's wanted but not actually running. fppd clears
+            # all effects on its own restart, so checking ground truth (not just
+            # our in-memory record) makes effects self-heal after an fppd restart.
+            for k, n in desired:
+                if self._bg_effects.get(n) != k or n not in running:
+                    if n in running:              # never stack two copies
+                        fpp_stop_effect(n, k)
+                        time.sleep(0.3)           # let fppd drop the old instance first
+                    fpp_start_effect(n, k)
+                    self._bg_effects[n] = k
+            # Clear an orphaned copy of the configured effect (left over from a
+            # restart or a failed stop) so it doesn't stay on past its window.
+            if eff and eff not in want_names and not show and eff in running and eff not in self._bg_effects:
+                log.info("Stopping orphaned background effect '%s' (not wanted now)", eff)
+                fpp_stop_effect(eff, kind)
+            status["effect"] = eff if (kind, eff) in desired else None
+            status["weather_effects"] = [n for _, n in desired if not (want_effect and n == eff)]
 
             save_json(BG_STATUS_FILE, status)
 
@@ -1429,7 +1561,8 @@ class ShowScheduler:
                         del rstate[rid]
 
                 eff = {"skip": False, "stop": False, "brightness": None,
-                       "site_paused": False, "note": "", "reasons": []}
+                       "site_paused": False, "note": "", "reasons": [],
+                       "effects": [], "effect_reasons": []}
                 for r in rules:
                     st = rstate.get(r.get("id") or r.get("name", ""), {})
                     if not st.get("active"):
@@ -1444,9 +1577,18 @@ class ShowScheduler:
                     elif action == "brightness":
                         b = int(r.get("brightness", 60))
                         eff["brightness"] = b if eff["brightness"] is None else min(eff["brightness"], b)
+                    elif action == "effect":
+                        if r.get("effect"):
+                            eff["effects"].append({"name": r["effect"], "type": r.get("effect_type") or "eseq",
+                                                   "replace": bool(r.get("effect_replace")),
+                                                   "window": bool(r.get("effect_window"))})
+                        eff["effect_reasons"].append(f'{r.get("name") or "Weather"} — {_wx_reason(r, st.get("value"))}')
+                        continue
                     eff["reasons"].append(f'{r.get("name") or "Weather"} — {_wx_reason(r, st.get("value"))}')
 
+                prev_fx = _WX_EFFECT.get("effects", [])
                 _WX_EFFECT = eff if mode == "enforce" else {}
+                fx_changed = _WX_EFFECT.get("effects", []) != prev_fx
                 try:
                     tmp = WEATHER_STATE + ".tmp"
                     with open(tmp, "w") as f:
@@ -1463,6 +1605,10 @@ class ShowScheduler:
                     log.warning("Weather STOP (%s) — stopping playback", "; ".join(eff["reasons"]))
                     fpp_stop()
                     self._apply_background()
+                elif fx_changed or stop_now != prev_stop:
+                    # A weather effect turned on/off (or a Stop lifted) — bring
+                    # the background effects in line now, not at the next poll.
+                    self._apply_background()
                 prev_stop = stop_now
 
                 # Enforce: weather brightness, applied only while idle (the show
@@ -1475,6 +1621,79 @@ class ShowScheduler:
                     applied_bright = want
             except Exception as e:
                 log.error("Weather loop error: %s", e)
+
+    # ---- fixture locks -----------------------------------------------------
+
+    def _locks_loop(self):
+        """Every 15 s, hold each fixture lock in its scheduled state: run its ON
+        command when its window opens and its OFF command when it closes.
+        Unlike FPP's own scheduler (which fires a command once), this is
+        state-based, so a lock is re-applied after an fppd restart (which clears
+        overlay models), after a reboot or plugin restart mid-window, and when
+        it's edited while on. Which locks are applied is kept in /tmp, so a lock
+        whose window closed while the daemon was down still gets its OFF."""
+        st = load_json(LOCKS_STATE) or {}
+        applied = st.get("applied", {}) if isinstance(st.get("applied"), dict) else {}
+        was_down = True          # (re)apply everything on the first good cycle
+        last_up = None
+        first = True
+        while first or not self._stop.wait(15):
+            first = False
+            try:
+                if not fpp_ready():
+                    was_down = True
+                    continue
+                cfg = load_json(LOCKS_CONFIG) or {}
+                locks = {l.get("id"): l for l in cfg.get("locks", []) if l.get("id")}
+                # fppd restarted (uptime went backwards) → overlay state is gone.
+                up = fpp_status().get("uptimeTotalSeconds")
+                if isinstance(up, (int, float)) and last_up is not None and up + 30 < last_up:
+                    was_down = True
+                if isinstance(up, (int, float)):
+                    last_up = up
+                if was_down and applied:
+                    log.info("Fixture locks: fppd (re)started — re-applying %d lock(s)", len(applied))
+                now = datetime.datetime.now()
+                show = self._in_show.is_set() or is_show_running()
+                disabled = system_disabled()
+                ll = _lat_lon()
+                info = {}
+                for lid, l in locks.items():
+                    win = lock_window(l, now, ll)
+                    want = bool(l.get("enabled") and win["active"] and not disabled
+                                and not (show and l.get("release_in_show")))
+                    on = l.get("on") or {}
+                    sig = json.dumps(on, sort_keys=True)
+                    a = applied.get(lid)
+                    if want:
+                        due = (a is None or was_down or a.get("sig") != sig
+                               or (l.get("reapply") and time.time() - a.get("at", 0) >= 60))
+                        if due and on.get("command"):
+                            if a is None or a.get("sig") != sig:
+                                log.info("Fixture lock ON: %s", l.get("name") or lid)
+                            fpp_run_command(on.get("command"), on.get("args", []))
+                            applied[lid] = {"sig": sig, "at": time.time(), "since": (a or {}).get("since") or time.time(),
+                                            "off": l.get("off"), "name": l.get("name", "")}
+                    elif a is not None:
+                        self._lock_off(lid, a)
+                        del applied[lid]
+                    reason = ("disabled" if not l.get("enabled") else "system off" if disabled
+                              else "show running" if (show and l.get("release_in_show") and win["active"]) else "")
+                    info[lid] = {"on": lid in applied, "start": win["start"], "end": win["end"],
+                                 "next": win["next"], "reason": reason}
+                # Locks deleted while on: turn them off with their saved OFF.
+                for lid in [x for x in applied if x not in locks]:
+                    self._lock_off(lid, applied.pop(lid))
+                was_down = False
+                save_json(LOCKS_STATE, {"ts": time.time(), "applied": applied, "locks": info})
+            except Exception as e:
+                log.error("Fixture locks loop error: %s", e)
+
+    def _lock_off(self, lid, a):
+        off = a.get("off") or {}
+        log.info("Fixture lock OFF: %s", a.get("name") or lid)
+        if off.get("command"):
+            fpp_run_command(off.get("command"), off.get("args", []))
 
     # ---- stale flag watchdog -----------------------------------------------
 
@@ -1543,6 +1762,7 @@ class ShowScheduler:
             threading.Thread(target=self._cloud_backup_loop, daemon=True, name="cloudbackup"),
             threading.Thread(target=self._publish_loop,    daemon=True, name="publish"),
             threading.Thread(target=self._weather_loop,    daemon=True, name="weather"),
+            threading.Thread(target=self._locks_loop,      daemon=True, name="locks"),
             threading.Thread(target=self._feed_server_loop, daemon=True, name="feedserver"),
         ]
         for t in threads:

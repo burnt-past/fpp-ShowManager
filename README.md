@@ -8,15 +8,16 @@ Targets **FPP 9.4+**.
 
 ## Two interfaces
 
-**Show Manager** (in the FPP menu) — the operator UI, styled to blend with FPP. Seven tabs:
+**Show Manager** (in the FPP menu) — the operator UI, styled to blend with FPP. Eight tabs:
 
 | Tab | What it does |
 |---|---|
 | **Status** | Live now‑playing (song **title/artist from the file's tags**), FPP/mixer meters, **live volume sliders** (music + announce, sent straight to the mixer over OSC), schedule‑sanity warnings, a manual trigger (**Run Show** through the full pipeline, or a raw start/stop), **tonight's timeline** with a live countdown to the next event, system health, and the scheduler log. |
 | **Schedule** | Month/Week/Day calendar. One‑off shows, repeating rules, and blackouts (whole‑day or a time range). Background music/effect windows are shown on the calendar too. |
 | **Background** | Two independent daily schedules — background **music** (a looping playlist, with its own volume level) and a background **effect** (a `.eseq` or `.fseq` overlay), each with its own window. |
+| **Fixtures** | Timed **fixture locks** — hold models (or any FPP command) on between set times or sunset/sunrise, off when the window ends, re‑applied after an FPP restart. Imports lock‑on entries from FPP's own scheduler. |
 | **Announcements** | Pre‑show announcements, daytime announcements, audio ducking, and the pre/post‑show lighting fade. |
-| **Weather** | Live readings from a **Shelly BLU WS90** weather station over Bluetooth (wind, gust, rain, light, temp), and rules that skip/stop shows or change brightness — e.g. pause in high wind, hold until dark. |
+| **Weather** | Live readings from a **Shelly BLU WS90** weather station over Bluetooth (wind, gust, rain, light, temp), and rules that skip/stop shows, change brightness, or run a background effect — e.g. pause in high wind, hold until dark, a twinkle once it's dark. |
 | **Hardware** | XR18 mixer IP, channels, and show/idle music levels. |
 | **System** | One‑click **diagnostics** (rig health check + light‑flash test), **backup / restore** of all settings (download a file, or upload to **Dropbox** manually or nightly), and a **Website Link** that publishes tonight's show times to a public site. |
 
@@ -42,7 +43,8 @@ Targets **FPP 9.4+**.
 - **Run Show on demand** — fire any playlist through the full show pipeline (dim, fader levels, effect kill, end detection, post‑show fade) straight from the Status tab, without editing the schedule.
 - **Diagnostics & backup** — the System tab health‑checks the whole rig before an event and exports/restores every setting as one file, or backs up to **Dropbox** on demand or automatically each night.
 - **Website link** — serve a small JSON feed of tonight's show times and a status banner to an external site. The site fetches it **server‑to‑server** through a tunnel (visitors never touch the box), guarded by an **unguessable key** that never reaches a browser; a **push‑to‑static‑host** mode is also available. Show times only — no settings or secrets — and no hostnames or credentials are baked into the plugin. See [docs/website-integration.md](docs/website-integration.md).
-- **Weather rules** — reads a Shelly BLU WS90 weather station locally over Bluetooth (BTHome, no cloud) and acts on it: skip shows in high wind or rain, hold until it's dark, adjust brightness by ambient light, and flip the website to *paused* with a note. Monitor mode shows what it would do before you enforce it. See [docs/weather.md](docs/weather.md).
+- **Weather rules** — reads a Shelly BLU WS90 weather station locally over Bluetooth (BTHome, no cloud) and acts on it: skip shows in high wind or rain, hold until it's dark, adjust brightness or start a background effect by ambient light or weather, and flip the website to *paused* with a note. Monitor mode shows what it would do before you enforce it. See [docs/weather.md](docs/weather.md).
+- **Fixture locks** — replaces FPP‑scheduler command entries for lock‑on fixtures: each lock holds its models (solid color) or any FPP command on during a clock or sunset/sunrise window, runs its off command when the window ends, and is re‑applied after an fppd restart or reboot. See [docs/fixtures.md](docs/fixtures.md).
 - **Kiosk** — the wall‑tablet control surface described above.
 - **Robust by design** — a single‑instance lock prevents duplicate schedulers; each thread catches its own exceptions; a watchdog clears stale coordination flags; logs rotate automatically; feeds auto‑reconnect. The plugin also re‑enables FPP's native scheduler when its schedule is empty, clearing the "FPP Scheduler is disabled" warning.
 
@@ -91,7 +93,7 @@ See **[docs/setup.md](docs/setup.md)** for the full guide.
 Two daemons run alongside FPP:
 
 - **`xr18_bridge.py`** — holds the announcement channel at its own level and listens to the mixer over OSC (UDP 10024), mirroring manual music‑fader moves into the shared fader state so the UI and ducking track the real board. (The scheduler and Status sliders drive the fader outward; FPP volume is not used.)
-- **`show_scheduler.py`** — five loops: the **schedule** loop (shows, pre‑show announcements, brightness fade), the **daytime** announcer, the **background** loop (music/effect windows), a **watchdog**, and a **run‑now** loop (the Status tab's Run Show). It drives FPP through its HTTP API and the brightness plugin.
+- **`show_scheduler.py`** — background loops: the **schedule** loop (shows, pre‑show announcements, brightness fade), the **daytime** announcer, the **background** loop (music/effect windows), a **watchdog**, a **run‑now** loop (the Status tab's Run Show), plus the **weather rules**, **fixture locks**, website feed and backup loops. It drives FPP through its HTTP API and the brightness plugin.
 
 They coordinate through small files in `/tmp` (a pause‑sync flag during announcements, the current fader level, a manual‑stop flag, and the background status the UI reads).
 
@@ -108,6 +110,8 @@ Stored in `/home/fpp/media/config/`:
 | `ShowManagerHardware.config` | Mixer IP, channels, show/idle/announce levels |
 | `ShowManagerSchedule.config` | Calendar entries (shows, rules, blackouts) |
 | `ShowManagerBackground.config` | Background music + effect windows |
+| `ShowManagerLocks.config` | Fixture locks (Fixtures tab) |
+| `ShowManagerWeather.config` | Weather station and rules |
 | `ShowManagerAnnouncements.config` | Announcement, ducking, and brightness settings |
 | `ShowManagerOverrides.config` | Kiosk "disable system until…" state |
 | `ShowManagerRotation.config` | Auto‑managed rotation index for playlist groups |
@@ -132,6 +136,7 @@ The Status tab shows a live tail of `showmanager.log` with pause/copy/clear. Bot
 - [Configuration](docs/configuration.md)
 - [Website integration](docs/website-integration.md)
 - [Weather station](docs/weather.md)
+- [Fixture locks](docs/fixtures.md)
 - [Troubleshooting](docs/troubleshooting.md)
 
 ---

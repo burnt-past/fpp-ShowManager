@@ -127,6 +127,37 @@ Background music plays only when FPP is idle (never over a show) and is silenced
 
 For backward compatibility, an old `background_playlist` in the Announcements config is treated as an always-on music window until this file is configured.
 
+Weather rules can add or swap background effects while active (Weather tab → *Run background effect*); see [weather.md](weather.md).
+
+---
+
+## ShowManagerLocks.config — Fixture locks
+
+Managed by the **Fixtures** tab; see [fixtures.md](fixtures.md).
+
+```json
+{ "locks": [ {
+  "id": "l1", "enabled": true, "name": "Tree floods",
+  "days": [0,1,2,3,4,5,6],
+  "start": { "type": "sunset", "offset": -10 },
+  "end":   { "type": "time", "time": "23:00" },
+  "start_date": "", "end_date": "",
+  "kind": "fill", "models": ["Tree Floods"], "color": "#FFFFFF", "state": "Enabled",
+  "on":  { "command": "Overlay Model Fill",  "args": ["Tree Floods", "Enabled", "#FFFFFF"] },
+  "off": { "command": "Overlay Model State", "args": ["Tree Floods", "Disabled"] },
+  "release_in_show": false, "reapply": false
+} ] }
+```
+
+| Key | Description |
+|---|---|
+| `days` | weekdays the window **starts** on, `0`=Sun … `6`=Sat (`[]` = never) |
+| `start` / `end` | `{type: "time", time: "HH:MM"}` or `{type: "sunset"\|"sunrise"\|"dusk"\|"dawn", offset: ±minutes}`; an end at or before the start runs past midnight; equal = all day |
+| `start_date` / `end_date` | optional `YYYY-MM-DD` range (blank = every week) |
+| `kind` | `"fill"` (models + color; on/off derived) or `"command"` (any FPP command in `on` / `off`) |
+| `release_in_show` | turn off while a show runs, back on after |
+| `reapply` | re-run the on command every minute while active |
+
 ---
 
 ## ShowManagerAnnouncements.config — Announcements, ducking & lighting
