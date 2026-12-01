@@ -3,6 +3,7 @@ $pluginDir = __DIR__;
 
 chmod("$pluginDir/Scripts/xr18_bridge.py",    0755);
 chmod("$pluginDir/Scripts/show_scheduler.py", 0755);
+chmod("$pluginDir/Scripts/weather_ble.py",    0755);
 chmod("$pluginDir/scripts/postStart.sh",      0755);
 
 // Ensure announcement folders exist
@@ -10,11 +11,7 @@ chmod("$pluginDir/scripts/postStart.sh",      0755);
 
 // Restart daemons only when explicitly requested — not on every page view
 if (isset($_POST['restart_daemons'])) {
-    exec("pkill -f xr18_bridge.py    2>/dev/null");
-    exec("pkill -f show_scheduler.py 2>/dev/null");
-    sleep(1);
-    exec("python3 " . escapeshellarg("$pluginDir/Scripts/xr18_bridge.py")    . " >> /home/fpp/media/logs/xr18_bridge.log 2>&1 &");
-    exec("python3 " . escapeshellarg("$pluginDir/Scripts/show_scheduler.py") . " >> /home/fpp/media/logs/showmanager.log 2>&1 &");
+    exec("bash " . escapeshellarg("$pluginDir/scripts/restart_daemons.sh") . " >/dev/null 2>&1");
     echo "<div class='alert alert-success'>Daemons restarted.</div>";
 }
 

@@ -8,7 +8,7 @@ Targets **FPP 9.4+**.
 
 ## Two interfaces
 
-**Show Manager** (in the FPP menu) — the operator UI, styled to blend with FPP. Six tabs:
+**Show Manager** (in the FPP menu) — the operator UI, styled to blend with FPP. Seven tabs:
 
 | Tab | What it does |
 |---|---|
@@ -16,6 +16,7 @@ Targets **FPP 9.4+**.
 | **Schedule** | Month/Week/Day calendar. One‑off shows, repeating rules, and blackouts (whole‑day or a time range). Background music/effect windows are shown on the calendar too. |
 | **Background** | Two independent daily schedules — background **music** (a looping playlist, with its own volume level) and a background **effect** (a `.eseq` or `.fseq` overlay), each with its own window. |
 | **Announcements** | Pre‑show announcements, daytime announcements, audio ducking, and the pre/post‑show lighting fade. |
+| **Weather** | Live readings from a **Shelly BLU WS90** weather station over Bluetooth (wind, gust, rain, light, temp), and rules that skip/stop shows or change brightness — e.g. pause in high wind, hold until dark. |
 | **Hardware** | XR18 mixer IP, channels, and show/idle music levels. |
 | **System** | One‑click **diagnostics** (rig health check + light‑flash test), **backup / restore** of all settings (download a file, or upload to **Dropbox** manually or nightly), and a **Website Link** that publishes tonight's show times to a public site. |
 
@@ -41,6 +42,7 @@ Targets **FPP 9.4+**.
 - **Run Show on demand** — fire any playlist through the full show pipeline (dim, fader levels, effect kill, end detection, post‑show fade) straight from the Status tab, without editing the schedule.
 - **Diagnostics & backup** — the System tab health‑checks the whole rig before an event and exports/restores every setting as one file, or backs up to **Dropbox** on demand or automatically each night.
 - **Website link** — serve a small JSON feed of tonight's show times and a status banner to an external site. The site fetches it **server‑to‑server** through a tunnel (visitors never touch the box), guarded by an **unguessable key** that never reaches a browser; a **push‑to‑static‑host** mode is also available. Show times only — no settings or secrets — and no hostnames or credentials are baked into the plugin. See [docs/website-integration.md](docs/website-integration.md).
+- **Weather rules** — reads a Shelly BLU WS90 weather station locally over Bluetooth (BTHome, no cloud) and acts on it: skip shows in high wind or rain, hold until it's dark, adjust brightness by ambient light, and flip the website to *paused* with a note. Monitor mode shows what it would do before you enforce it. See [docs/weather.md](docs/weather.md).
 - **Kiosk** — the wall‑tablet control surface described above.
 - **Robust by design** — a single‑instance lock prevents duplicate schedulers; each thread catches its own exceptions; a watchdog clears stale coordination flags; logs rotate automatically; feeds auto‑reconnect. The plugin also re‑enables FPP's native scheduler when its schedule is empty, clearing the "FPP Scheduler is disabled" warning.
 
@@ -129,6 +131,7 @@ The Status tab shows a live tail of `showmanager.log` with pause/copy/clear. Bot
 - [Announcements](docs/announcements.md)
 - [Configuration](docs/configuration.md)
 - [Website integration](docs/website-integration.md)
+- [Weather station](docs/weather.md)
 - [Troubleshooting](docs/troubleshooting.md)
 
 ---

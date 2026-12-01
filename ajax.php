@@ -200,6 +200,28 @@ function sm_publish_save($settings, $cfg) {
     @chmod($f, 0600);   // holds the upload auth token
 }
 
+// ── Weather station (Shelly BLU WS90 over Bluetooth) ─────────────────────────
+// Readings come from Scripts/weather_ble.py; rules are evaluated and enforced by
+// the scheduler. Metric key => [label, unit] — keys match the reading fields.
+const SM_WEATHER_METRICS = [
+    'gust_mph'        => ['Wind gust',       'mph'],
+    'wind_mph'        => ['Wind speed',      'mph'],
+    'rain_rate_mmh'   => ['Rain rate',       'mm/h'],
+    'rain_wet'        => ['Rain sensor wet', ''],
+    'illuminance_lux' => ['Ambient light',   'lux'],
+    'temp_f'          => ['Temperature',     '°F'],
+    'humidity_pct'    => ['Humidity',        '%'],
+    'uv_index'        => ['UV index',        ''],
+];
+function sm_weather_path($settings) {
+    return $settings['configDirectory'] . '/ShowManagerWeather.config';
+}
+function sm_weather_cfg($settings) {
+    $f = sm_weather_path($settings);
+    $c = file_exists($f) ? (json_decode(file_get_contents($f), true) ?: []) : [];
+    return $c + ['mac' => '', 'mode' => 'off', 'stale_minutes' => 5, 'rules' => []];
+}
+
 // Resolve the box's local timezone so each show's ISO offset is correct across
 // the PST/PDT change (e.g. -08:00 in December, -07:00 in summer) rather than a
 // fixed value — and never a silent UTC fallback. Prefers the OS zone name
@@ -297,11 +319,18 @@ function sm_build_public_schedule($settings, $schedule) {
     $ov = file_exists($ovFile) ? (json_decode(file_get_contents($ovFile), true) ?: []) : [];
     $du = $ov['disabled_until'] ?? null;
     $disabled = $du && strtotime($du) > $now;
-    $paused = !empty($cfg['paused']) || $disabled;
+    // An enforced weather hold whose rule asks to show "paused" on the site
+    // (only trusted while the scheduler's evaluation is fresh).
+    $wx = json_decode(@file_get_contents('/tmp/showmanager_weather_state.json') ?: 'null', true);
+    $wxPaused = is_array($wx) && ($wx['mode'] ?? '') === 'enforce'
+             && !empty($wx['effect']['site_paused']) && ($now - (float)($wx['ts'] ?? 0)) < 120;
+    $paused = !empty($cfg['paused']) || $disabled || $wxPaused;
+    $note = (string)($cfg['status_note'] ?? '');
+    if ($wxPaused && empty($cfg['paused']) && !empty($wx['effect']['note'])) $note = (string)$wx['effect']['note'];
 
     $feed = [
         'status'     => $paused ? 'paused' : 'ok',
-        'statusNote' => $paused ? (string)($cfg['status_note'] ?? '') : '',
+        'statusNote' => $paused ? $note : '',
         'shows'      => $shows,
     ];
 
@@ -759,12 +788,9 @@ switch ($_GET['action'] ?? '') {
             $written[] = $base;
         }
         if (!$written) { http_response_code(400); echo json_encode(['error' => 'no valid config files in backup']); break; }
-        // Apply immediately: restart both daemons so new hardware/schedule take effect
-        $pluginDir = __DIR__;
-        shell_exec('pkill -f "[s]how_scheduler.py" 2>/dev/null; pkill -f "[x]r18_bridge.py" 2>/dev/null');
-        sleep(1);
-        shell_exec('python3 ' . escapeshellarg("$pluginDir/Scripts/xr18_bridge.py")    . ' >> /home/fpp/media/logs/xr18_bridge.log 2>&1 &');
-        shell_exec('python3 ' . escapeshellarg("$pluginDir/Scripts/show_scheduler.py") . ' >> /home/fpp/media/logs/showmanager.log 2>&1 &');
+        // Apply immediately: restart the daemons so new settings take effect
+        // (single launcher — kill-first, covers every daemon).
+        shell_exec('bash ' . escapeshellarg(__DIR__ . '/scripts/restart_daemons.sh') . ' >/dev/null 2>&1');
         echo json_encode(['ok' => true, 'restored' => $written]);
         break;
 
@@ -779,6 +805,17 @@ switch ($_GET['action'] ?? '') {
              $sched === 1 ? 'Running (1 instance)' : ($sched > 1 ? "$sched instances — restart to dedupe" : 'Not running'));
         $bridge = (int)shell_exec('pgrep -fc "[x]r18_bridge.py" 2>/dev/null');
         $add('XR18 bridge', $bridge >= 1 ? 'ok' : 'bad', $bridge >= 1 ? 'Running' : 'Not running');
+        // Weather station (only when one is configured)
+        $wc = sm_weather_cfg($settings);
+        if (($wc['mac'] ?? '') !== '') {
+            $wd  = (int)shell_exec('pgrep -fc "[w]eather_ble.py" 2>/dev/null');
+            $wr  = json_decode(@file_get_contents('/tmp/showmanager_weather.json') ?: 'null', true);
+            $age = (is_array($wr) && isset($wr['ts'])) ? time() - $wr['ts'] : null;
+            if (!$wd)                                        $add('Weather station', 'bad',  'Reader not running');
+            elseif ($age === null)                           $add('Weather station', 'warn', 'No reading yet from ' . $wc['mac']);
+            elseif ($age > (int)$wc['stale_minutes'] * 60)   $add('Weather station', 'warn', 'Last reading ' . round($age / 60) . ' min ago — out of range?');
+            else $add('Weather station', 'ok', 'Live (' . round($age) . 's ago, battery ' . ($wr['battery_pct'] ?? '?') . '%)');
+        }
         // FPP daemon
         $ctx = stream_context_create(['http' => ['timeout' => 3, 'ignore_errors' => true]]);
         $fppRaw = @file_get_contents('http://localhost/api/fppd/status', false, $ctx);
@@ -1142,6 +1179,73 @@ switch ($_GET['action'] ?? '') {
         }
         $blk = 0; foreach ($entries as $e) if (($e['type'] ?? '') === 'blackout') $blk++;
         echo json_encode(['ok' => true, 'removed' => $remove, 'changed' => $changed, 'blackouts' => $blk]);
+        break;
+
+    case 'get_weather':
+        // Station config + the latest decoded reading (from weather_ble.py) +
+        // the scheduler's rule evaluation, for the Weather tab / Status / kiosk.
+        $wc = sm_weather_cfg($settings);
+        $reading = json_decode(@file_get_contents('/tmp/showmanager_weather.json') ?: 'null', true);
+        if (is_array($reading) && isset($reading['ts'])) $reading['age_s'] = max(0, (int)round(time() - $reading['ts']));
+        $state = json_decode(@file_get_contents('/tmp/showmanager_weather_state.json') ?: 'null', true);
+        echo json_encode([
+            'config'  => $wc,
+            'reading' => is_array($reading) ? $reading : null,
+            'state'   => is_array($state) ? $state : null,
+            'daemon'  => (int)shell_exec('pgrep -fc "[w]eather_ble.py" 2>/dev/null') > 0,
+            'metrics' => SM_WEATHER_METRICS,
+        ]);
+        break;
+
+    case 'save_weather':
+        $body = json_decode(file_get_contents('php://input'), true) ?: [];
+        $wc = sm_weather_cfg($settings);
+        $mac = strtoupper(trim($body['mac'] ?? ''));
+        if ($mac !== '' && !preg_match('/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/', $mac)) {
+            http_response_code(400); echo json_encode(['error' => 'MAC must look like AA:BB:CC:DD:EE:FF']); break;
+        }
+        $wc['mac']  = $mac;
+        $mode = $body['mode'] ?? 'off';
+        $wc['mode'] = in_array($mode, ['off', 'monitor', 'enforce'], true) ? $mode : 'off';
+        $wc['stale_minutes'] = max(1, min(60, (int)($body['stale_minutes'] ?? 5)));
+        $rules = [];
+        foreach ((array)($body['rules'] ?? []) as $r) {
+            if (!is_array($r)) continue;
+            $metric = $r['metric'] ?? '';
+            if (!isset(SM_WEATHER_METRICS[$metric])) continue;
+            $action = $r['action'] ?? 'skip';
+            if (!in_array($action, ['skip', 'stop', 'brightness'], true)) $action = 'skip';
+            $cv = $r['clear_value'] ?? '';
+            $rules[] = [
+                'id'            => preg_replace('/[^A-Za-z0-9_-]/', '', (string)($r['id'] ?? '')) ?: uniqid('w'),
+                'enabled'       => !empty($r['enabled']),
+                'name'          => mb_substr(trim((string)($r['name'] ?? '')), 0, 40),
+                'metric'        => $metric,
+                'op'            => ($r['op'] ?? '>') === '<' ? '<' : '>',
+                'value'         => (float)($r['value'] ?? 0),
+                'clear_value'   => ($cv === '' || $cv === null) ? null : (float)$cv,
+                'clear_minutes' => max(0, min(240, (int)($r['clear_minutes'] ?? 10))),
+                'action'        => $action,
+                'brightness'    => max(0, min(200, (int)($r['brightness'] ?? 60))),
+                // Brightness rules never flip the website banner.
+                'site_paused'   => $action !== 'brightness' && !empty($r['site_paused']),
+                'note'          => mb_substr(trim((string)($r['note'] ?? '')), 0, 120),
+            ];
+        }
+        $wc['rules'] = $rules;
+        file_put_contents(sm_weather_path($settings), json_encode($wc, JSON_PRETTY_PRINT));
+        // Start the reader if a station is set but it isn't running yet (first setup).
+        if ($mac !== '' && (int)shell_exec('pgrep -fc "[w]eather_ble.py" 2>/dev/null') === 0) {
+            shell_exec('python3 ' . escapeshellarg(__DIR__ . '/Scripts/weather_ble.py') . ' >> /home/fpp/media/logs/weather_ble.log 2>&1 &');
+        }
+        echo json_encode(['ok' => true]);
+        break;
+
+    case 'scan_weather':
+        // One-shot ~8s Bluetooth scan for BTHome stations, for the setup pick-list.
+        $out = shell_exec('timeout 20 python3 ' . escapeshellarg(__DIR__ . '/Scripts/weather_ble.py') . ' --scan 2>/dev/null');
+        $j = json_decode($out ?: '', true);
+        echo json_encode(is_array($j) ? $j : ['error' => 'Scan failed — is Bluetooth on and python3-bleak installed?', 'devices' => []]);
         break;
 
     default:

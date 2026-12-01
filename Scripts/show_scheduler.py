@@ -46,6 +46,9 @@ OVERRIDES_CONFIG = "/home/fpp/media/config/ShowManagerOverrides.config"
 BACKGROUND_CONFIG = "/home/fpp/media/config/ShowManagerBackground.config"
 DROPBOX_CONFIG   = "/home/fpp/media/config/ShowManagerDropbox.config"
 PUBLISH_CONFIG   = "/home/fpp/media/config/ShowManagerPublish.config"
+WEATHER_CONFIG   = "/home/fpp/media/config/ShowManagerWeather.config"
+WEATHER_READING  = "/tmp/showmanager_weather.json"        # written by weather_ble.py
+WEATHER_STATE    = "/tmp/showmanager_weather_state.json"  # rule evaluation, for UI/website
 FEED_PORT_DEFAULT = 8088
 PAUSE_SYNC_FLAG  = "/tmp/xr18_pause_sync"
 FADER_STATE_FILE = "/tmp/xr18_current_fader"
@@ -406,8 +409,8 @@ def trigger_dim(cfg):
     _set_brightness(int(cfg.get("pre_show_brightness", 20)))
 
 def trigger_dim_restore(cfg):
-    """Snap lighting to the normal level."""
-    _set_brightness(int(cfg.get("normal_brightness", 100)))
+    """Snap lighting to the normal level (or the weather override, if active)."""
+    _set_brightness(normal_level(cfg))
 
 
 # ---------------------------------------------------------------------------
@@ -582,6 +585,47 @@ def system_disabled():
         return False
 
 
+# ---------------------------------------------------------------------------
+# Weather rules (Shelly BLU WS90). _weather_loop evaluates; these helpers are
+# what the show/background/brightness paths obey. _WX_EFFECT is empty unless the
+# rules are in Enforce mode, so Off/Monitor never change behaviour.
+# ---------------------------------------------------------------------------
+
+WX_LABELS = {
+    "gust_mph": ("gust", "mph"), "wind_mph": ("wind", "mph"),
+    "rain_rate_mmh": ("rain", "mm/h"), "rain_wet": ("rain sensor wet", ""),
+    "illuminance_lux": ("light", "lux"), "temp_f": ("temp", "°F"),
+    "humidity_pct": ("humidity", "%"), "uv_index": ("UV", ""),
+}
+_WX_EFFECT = {}
+
+
+def weather_effect():
+    return _WX_EFFECT
+
+
+def weather_blocks_shows():
+    return bool(_WX_EFFECT.get("skip") or _WX_EFFECT.get("stop"))
+
+
+def normal_level(cfg):
+    """Normal brightness, replaced by an active weather brightness rule."""
+    b = _WX_EFFECT.get("brightness")
+    return int(b) if b is not None else int(cfg.get("normal_brightness", 100))
+
+
+def _wx_reason(rule, value):
+    metric = rule.get("metric", "")
+    label, unit = WX_LABELS.get(metric, (metric, ""))
+    if metric == "rain_wet":
+        return label
+    try:
+        v = f"{float(value):.1f}".rstrip("0").rstrip(".")
+    except (TypeError, ValueError):
+        v = "?"
+    return f"{label} {v} {unit}".strip()
+
+
 def schedule_for_date(date_str):
     """
     Return sorted list of show entries for date_str, or None on blackout days.
@@ -692,6 +736,7 @@ class ShowScheduler:
         self._stop     = threading.Event()
         self._fired    = set()       # "date|time|tag" keys already triggered today
         self._in_show  = threading.Event()
+        self._fade_busy = threading.Event()   # a pre/post-show brightness fade is running
         self._last_daytime_announce = 0.0
         self._bg_effect = None       # (kind, name) of the effect we started, or None
         self._bg_lock   = threading.Lock()
@@ -785,10 +830,17 @@ class ShowScheduler:
         return fade_secs
 
     def _run_preshow_fade(self, show_dt, an_cfg):
+        self._fade_busy.set()
+        try:
+            self._preshow_fade_body(show_dt, an_cfg)
+        finally:
+            self._fade_busy.clear()
+
+    def _preshow_fade_body(self, show_dt, an_cfg):
         """Fade brightness from normal down to the pre-show level over the fade
         time, then hold dim until the show starts. _run_show snaps back to
         normal (after clearing the background effect)."""
-        normal    = int(an_cfg.get("normal_brightness", 100))
+        normal    = normal_level(an_cfg)
         dim       = int(an_cfg.get("pre_show_brightness", 20))
         fade_secs = float(an_cfg.get("pre_show_fade_secs", 30))
         if dim >= normal or fade_secs <= 0:
@@ -825,10 +877,17 @@ class ShowScheduler:
             log.warning("Brightness fade failed: %s", e)
 
     def _run_postshow_fade(self, an_cfg):
+        self._fade_busy.set()
+        try:
+            self._postshow_fade_body(an_cfg)
+        finally:
+            self._fade_busy.clear()
+
+    def _postshow_fade_body(self, an_cfg):
         """When a show ends: snap brightness to 0, then fade back up to the
         normal level over post_show_fade_secs. With no fade time configured,
         snap straight to normal (old behavior)."""
-        normal    = int(an_cfg.get("normal_brightness", 100))
+        normal    = normal_level(an_cfg)
         try:
             fade_secs = float(an_cfg.get("post_show_fade_secs", 0))
         except (TypeError, ValueError):
@@ -864,6 +923,11 @@ class ShowScheduler:
         today = now.date().isoformat()
         if system_disabled() or is_blacked_out(today, now):
             log.info("Show suppressed at start time (disabled/blackout): %s",
+                     entry.get("playlist") or entry.get("time"))
+            return
+        if weather_blocks_shows():
+            log.info("Show skipped for weather (%s): %s",
+                     "; ".join(weather_effect().get("reasons", [])),
                      entry.get("playlist") or entry.get("time"))
             return
         if self._in_show.is_set() or is_show_running():
@@ -985,7 +1049,7 @@ class ShowScheduler:
             hw_cfg = self._hw()
             now = datetime.datetime.now()
             today = now.date().isoformat()
-            off = system_disabled()                                      # everything off
+            off = system_disabled() or bool(weather_effect().get("stop"))   # everything off
             blacked = is_blacked_out(today, now)                          # audio off (quiet hours)
             show = self._in_show.is_set() or is_show_running()
             music  = cfg.get("music", {})
@@ -1117,7 +1181,8 @@ class ShowScheduler:
                             continue
                         key = f"{today}|{entry['time']}|pre_{offset}"
                         # Fire when within a 30-second window of the target offset
-                        if abs(delta_mins - offset) <= 0.5 and not self._in_show.is_set():
+                        if (abs(delta_mins - offset) <= 0.5 and not self._in_show.is_set()
+                                and not weather_blocks_shows()):
                             folder = an_cfg.get("folder", ANNOUNCE_FOLDER)
                             self._fire_once(key, self._run_announcement,
                                             os.path.join(folder, fname))
@@ -1125,7 +1190,7 @@ class ShowScheduler:
                     # Pre-show brightness fade — begins at its lead time before
                     # the show (fade time, or a selected pre-show audio's start).
                     delta_secs = delta_mins * 60.0
-                    if delta_secs > 0.5 and not self._in_show.is_set():
+                    if delta_secs > 0.5 and not self._in_show.is_set() and not weather_blocks_shows():
                         lead = self._fade_lead_secs(an_cfg)
                         if delta_secs <= lead:
                             fkey = f"{today}|{entry['time']}|fade"
@@ -1301,6 +1366,116 @@ class ShowScheduler:
             except Exception:
                 pass
 
+    # ---- weather rules -----------------------------------------------------
+
+    def _weather_loop(self):
+        """Every 15 s, evaluate the weather rules against the latest station
+        reading, with hysteresis: a rule turns ON when its threshold is crossed
+        and only turns OFF after the reading has stayed past its clear value for
+        clear_minutes. Writes the evaluation for the UI/website; in Enforce mode
+        publishes the effect the show/background/brightness paths obey.
+        Fail-open: a stale reading (station offline) releases every hold."""
+        global _WX_EFFECT
+        rstate = {}             # rule id -> {active, since, clear_since, value}
+        applied_bright = None   # weather brightness we last applied while idle
+        prev_stop = False
+        while not self._stop.wait(15):
+            try:
+                cfg   = load_json(WEATHER_CONFIG)
+                mode  = cfg.get("mode", "off")
+                rules = [r for r in cfg.get("rules", []) if r.get("enabled")]
+                now   = time.time()
+                rd    = load_json(WEATHER_READING)
+                stale_s = max(1, int(cfg.get("stale_minutes", 5) or 5)) * 60
+                stale = (not rd) or now - float(rd.get("ts", 0) or 0) > stale_s
+                live  = mode != "off" and bool(cfg.get("mac")) and not stale
+                tag   = "[monitor] " if mode == "monitor" else ""
+
+                seen = set()
+                for r in rules:
+                    rid = r.get("id") or r.get("name", "")
+                    seen.add(rid)
+                    st = rstate.setdefault(rid, {"active": False, "since": None,
+                                                 "clear_since": None, "value": None})
+                    val = rd.get(r.get("metric")) if rd else None
+                    st["value"] = val
+                    if not live or val is None:
+                        if st["active"]:
+                            log.info("%sWeather hold released (%s): %s", tag,
+                                     "station offline" if stale else "rules off", r.get("name"))
+                        st.update(active=False, clear_since=None)
+                        continue
+                    try:
+                        v, thr = float(val), float(r.get("value", 0))
+                    except (TypeError, ValueError):
+                        continue
+                    above = r.get("op", ">") == ">"
+                    if not st["active"]:
+                        if (v > thr) if above else (v < thr):
+                            st.update(active=True, since=now, clear_since=None)
+                            log.info("%sWeather hold ON: %s — %s", tag, r.get("name"), _wx_reason(r, v))
+                        continue
+                    cv = r.get("clear_value")
+                    cthr = thr if cv in (None, "") else float(cv)
+                    if (v < cthr) if above else (v > cthr):
+                        st["clear_since"] = st["clear_since"] or now
+                        if now - st["clear_since"] >= float(r.get("clear_minutes", 0) or 0) * 60:
+                            st.update(active=False, clear_since=None)
+                            log.info("%sWeather hold OFF: %s — %s", tag, r.get("name"), _wx_reason(r, v))
+                    else:
+                        st["clear_since"] = None
+                for rid in list(rstate):
+                    if rid not in seen:
+                        del rstate[rid]
+
+                eff = {"skip": False, "stop": False, "brightness": None,
+                       "site_paused": False, "note": "", "reasons": []}
+                for r in rules:
+                    st = rstate.get(r.get("id") or r.get("name", ""), {})
+                    if not st.get("active"):
+                        continue
+                    action = r.get("action", "skip")
+                    if action in ("skip", "stop"):
+                        eff["skip"] = True
+                        eff["stop"] = eff["stop"] or action == "stop"
+                        if r.get("site_paused"):
+                            eff["site_paused"] = True
+                            eff["note"] = eff["note"] or r.get("note", "")
+                    elif action == "brightness":
+                        b = int(r.get("brightness", 60))
+                        eff["brightness"] = b if eff["brightness"] is None else min(eff["brightness"], b)
+                    eff["reasons"].append(f'{r.get("name") or "Weather"} — {_wx_reason(r, st.get("value"))}')
+
+                _WX_EFFECT = eff if mode == "enforce" else {}
+                try:
+                    tmp = WEATHER_STATE + ".tmp"
+                    with open(tmp, "w") as f:
+                        json.dump({"ts": now, "mode": mode, "stale": stale,
+                                   "rules": rstate, "effect": eff}, f)
+                    os.replace(tmp, WEATHER_STATE)
+                except Exception as e:
+                    log.warning("Weather state write failed: %s", e)
+
+                # Enforce: a Stop interrupts playback once, when it turns on (a
+                # show started manually afterwards is the operator's override).
+                stop_now = bool(_WX_EFFECT.get("stop"))
+                if stop_now and not prev_stop:
+                    log.warning("Weather STOP (%s) — stopping playback", "; ".join(eff["reasons"]))
+                    fpp_stop()
+                    self._apply_background()
+                prev_stop = stop_now
+
+                # Enforce: weather brightness, applied only while idle (the show
+                # and the pre/post-show fades pick it up via normal_level()).
+                want = _WX_EFFECT.get("brightness")
+                if (want != applied_bright and not self._in_show.is_set()
+                        and not self._fade_busy.is_set() and not is_show_running()):
+                    _set_brightness(want if want is not None
+                                    else int(self._an().get("normal_brightness", 100)))
+                    applied_bright = want
+            except Exception as e:
+                log.error("Weather loop error: %s", e)
+
     # ---- stale flag watchdog -----------------------------------------------
 
     def _watchdog_loop(self):
@@ -1367,6 +1542,7 @@ class ShowScheduler:
             threading.Thread(target=self._runnow_loop,     daemon=True, name="runnow"),
             threading.Thread(target=self._cloud_backup_loop, daemon=True, name="cloudbackup"),
             threading.Thread(target=self._publish_loop,    daemon=True, name="publish"),
+            threading.Thread(target=self._weather_loop,    daemon=True, name="weather"),
             threading.Thread(target=self._feed_server_loop, daemon=True, name="feedserver"),
         ]
         for t in threads:

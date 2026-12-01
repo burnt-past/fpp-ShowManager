@@ -14,7 +14,10 @@ LOGDIR="/home/fpp/media/logs"
 
 pkill -f "[x]r18_bridge.py"    2>/dev/null
 pkill -f "[s]how_scheduler.py" 2>/dev/null
+pkill -f "[w]eather_ble.py"     2>/dev/null
 sleep 1   # let the processes exit and release their locks before relaunch
 
 python3 "$PLUGIN_DIR/Scripts/xr18_bridge.py"    >> "$LOGDIR/xr18_bridge.log" 2>&1 &
 python3 "$PLUGIN_DIR/Scripts/show_scheduler.py" >> "$LOGDIR/showmanager.log" 2>&1 &
+# Weather station reader (Bluetooth). Idles harmlessly until a station is set.
+python3 "$PLUGIN_DIR/Scripts/weather_ble.py"    >> "$LOGDIR/weather_ble.log" 2>&1 &

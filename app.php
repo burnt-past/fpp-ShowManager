@@ -134,6 +134,7 @@ $plJson = json_encode($playlists);
       <button class="sm-tab" onclick="smTab('schedule')">Schedule</button>
       <button class="sm-tab" onclick="smTab('background')">Background</button>
       <button class="sm-tab" onclick="smTab('announcements')">Announcements</button>
+      <button class="sm-tab" onclick="smTab('weather')">Weather</button>
       <button class="sm-tab" onclick="smTab('hardware')">Hardware</button>
       <button class="sm-tab" onclick="smTab('system')">System</button>
     </div>
@@ -141,6 +142,7 @@ $plJson = json_encode($playlists);
     <div id="sm-schedule" class="sm-pane" style="display:none"></div>
     <div id="sm-background" class="sm-pane" style="display:none"></div>
     <div id="sm-announcements" class="sm-pane" style="display:none"></div>
+    <div id="sm-weather" class="sm-pane" style="display:none"></div>
     <div id="sm-hardware" class="sm-pane" style="display:none"></div>
     <div id="sm-system" class="sm-pane" style="display:none"></div>
   </div>
@@ -211,11 +213,12 @@ function _runConfirm(){closeModal();const cb=_confirmCb;_confirmCb=null;if(cb)cb
 
 /* ── TABS ── */
 function smTab(name){
-  document.querySelectorAll('.sm-tab').forEach((b,i)=>b.classList.toggle('active',['status','schedule','background','announcements','hardware','system'][i]===name));
+  document.querySelectorAll('.sm-tab').forEach((b,i)=>b.classList.toggle('active',['status','schedule','background','announcements','weather','hardware','system'][i]===name));
   document.querySelectorAll('.sm-pane').forEach(p=>p.style.display='none');
   document.getElementById('sm-'+name).style.display='';
   if(name!=='status'&&statusTimer){clearInterval(statusTimer);statusTimer=null;clearInterval(_cdTimer);_cdTimer=null;}
-  ({status:loadStatus,schedule:initSchedule,background:loadBackground,announcements:loadAnnouncements,hardware:loadHardware,system:loadSystem})[name]?.();
+  if(name!=='weather'&&wxTimer){clearInterval(wxTimer);wxTimer=null;}
+  ({status:loadStatus,schedule:initSchedule,background:loadBackground,announcements:loadAnnouncements,weather:loadWeather,hardware:loadHardware,system:loadSystem})[name]?.();
 }
 
 /* ── NOW PLAYING STRIP ── */
@@ -1304,6 +1307,193 @@ async function annTest(){
   toast('Test tone → "'+dev+'"…','amber');
   const j=await fetch(AJAX+'&action=announce_test&device='+encodeURIComponent(dev)).then(r=>r.json()).catch(()=>({error:'network'}));
   toast(j.ok?('Test tone played on "'+j.device+'"'):(j.error||'Test failed'),j.ok?'ok':'err');
+}
+
+/* ── WEATHER TAB (Shelly BLU WS90 over Bluetooth) ── */
+let wx={config:{mac:'',mode:'off',stale_minutes:5,rules:[]},reading:null,state:null,daemon:false,metrics:{}},wxTimer=null,wxDirty=false;
+const WX_PRESETS={
+  wind:{name:'High wind',metric:'gust_mph',op:'>',value:25,clear_value:18,clear_minutes:10,action:'skip',site_paused:true,note:'Shows paused for high winds'},
+  rain:{name:'Rain',metric:'rain_rate_mmh',op:'>',value:1,clear_value:0.2,clear_minutes:15,action:'skip',site_paused:true,note:'Shows paused for rain'},
+  dark:{name:'Not dark yet',metric:'illuminance_lux',op:'>',value:50,clear_value:20,clear_minutes:5,action:'skip',site_paused:false,note:''},
+  storm:{name:'Severe wind',metric:'gust_mph',op:'>',value:40,clear_value:25,clear_minutes:20,action:'stop',site_paused:true,note:'Shows paused for high winds'},
+  boost:{name:'Twilight boost',metric:'illuminance_lux',op:'>',value:10,clear_value:'',clear_minutes:2,action:'brightness',brightness:120,site_paused:false,note:''},
+};
+function _wxCompass(d){return ['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'][Math.round(((d%360)+360)%360/22.5)%16];}
+function _wxNum(v,dp=1){return (v===undefined||v===null||v==='')?'—':(+v).toFixed(dp).replace(/\.0+$/,'');}
+function _wxLight(l){if(l===undefined||l===null)return '';return l<10?'dark':l<1000?'twilight':'daylight';}
+async function loadWeather(){
+  const el=document.getElementById('sm-weather');
+  if(!el.dataset.built){el.innerHTML='<div class="sm-skel" style="height:220px"></div>';}
+  await wxFetch(true);
+  if(wxTimer)clearInterval(wxTimer);
+  wxTimer=setInterval(()=>wxFetch(false),10000);
+}
+async function wxFetch(full){
+  const j=await fetch(AJAX+'&action=get_weather').then(r=>r.json()).catch(()=>null);
+  if(!j)return;
+  wx.reading=j.reading;wx.state=j.state;wx.daemon=j.daemon;wx.metrics=j.metrics||{};
+  if(full||!wxDirty){wx.config=j.config;wx.config.rules=(j.config.rules||[]).map(r=>({site_paused:true,...r}));}
+  const el=document.getElementById('sm-weather');
+  if(full||!el.dataset.built){renderWeather();}
+  else{const a=document.getElementById('wx-live');if(a)a.innerHTML=_wxLiveHtml();const b=document.getElementById('wx-eval');if(b)b.innerHTML=_wxEvalHtml();_wxRuleChips();}
+}
+function _wxLiveHtml(){
+  const r=wx.reading,c=wx.config;
+  if(!c.mac)return '<div style="font-size:13px;color:var(--sub)">No station set up yet — add it under <b>Station</b>.</div>';
+  if(!wx.daemon)return '<div style="font-size:13px;color:var(--red)">'+_ico('warn')+' The weather reader isn\'t running. Save the station below to start it (needs <code>python3-bleak</code>).</div>';
+  if(!r)return '<div style="font-size:13px;color:var(--sub)">Listening for the station… readings arrive within a minute.</div>';
+  const stale=r.age_s>(c.stale_minutes||5)*60;
+  const tile=(lbl,big,sub)=>`<div style="background:var(--high);border-radius:10px;padding:10px 12px;min-width:0"><div style="font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--mut);font-weight:700">${lbl}</div><div style="font-size:22px;font-weight:800;font-family:var(--mono);margin-top:2px">${big}</div><div style="font-size:12px;color:var(--sub);margin-top:2px">${sub}</div></div>`;
+  const dir=r.wind_dir_deg;
+  const arrow=dir===undefined?'':`<svg width="14" height="14" viewBox="0 0 24 24" style="vertical-align:-2px;transform:rotate(${(dir+180)%360}deg)"><path d="M12 2l5 9h-3.5v11h-3V11H7z" fill="currentColor"/></svg>`;
+  return `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px">
+    ${tile('Wind',_wxNum(r.wind_mph)+' <span style="font-size:13px">mph</span>','gust '+_wxNum(r.gust_mph)+' mph')}
+    ${tile('Direction',dir===undefined?'—':(_wxCompass(dir)+' '+arrow),dir===undefined?'':_wxNum(dir,0)+'°')}
+    ${tile('Rain',(r.rain_rate_mmh===undefined?'—':_wxNum(r.rain_rate_mmh))+' <span style="font-size:13px">mm/h</span>',_wxNum(r.rain_mm)+' mm total · '+(r.rain_wet?'wet':'dry'))}
+    ${tile('Light',_wxNum(r.illuminance_lux,0)+' <span style="font-size:13px">lux</span>',_wxLight(r.illuminance_lux)+(r.uv_index!==undefined?' · UV '+_wxNum(r.uv_index):''))}
+    ${tile('Temp',_wxNum(r.temp_f)+'°F','humidity '+_wxNum(r.humidity_pct,0)+'%')}
+  </div>
+  <div style="display:flex;align-items:center;gap:8px;margin-top:10px;font-size:12px;color:var(--sub)">
+    ${stale?'<span class="sm-pill bad">Offline</span> last heard '+Math.round(r.age_s/60)+' min ago — rules are paused while offline':'<span class="sm-pill ok">Live</span> updated '+r.age_s+'s ago'}
+    <span style="margin-left:auto">battery ${_wxNum(r.battery_pct,0)}% · signal ${r.rssi??'—'} dBm</span>
+  </div>`;
+}
+function _wxEvalHtml(){
+  const c=wx.config,s=wx.state;
+  if(c.mode==='off')return '<div style="font-size:13px;color:var(--sub)">Rules are <b>off</b> — readings are shown but nothing is acted on.</div>';
+  if(!s)return '<div style="font-size:13px;color:var(--sub)">Waiting for the scheduler to evaluate the rules…</div>';
+  if(s.stale)return '<div style="font-size:13px;color:var(--amber)">'+_ico('warn')+' Station offline — rules paused, shows run normally.</div>';
+  const reasons=(s.effect&&s.effect.reasons)||[];
+  if(!reasons.length)return '<div style="font-size:13px;color:var(--mint);font-weight:600">All clear — no weather holds.</div>';
+  const verb=c.mode==='monitor'?'would':'is';
+  const e=s.effect||{};
+  const what=[e.stop?'stop the show & background':'',(!e.stop&&e.skip)?'skip scheduled shows':'',e.brightness!=null?'set brightness to '+e.brightness+'%':''].filter(Boolean).join(', ');
+  return `<div style="font-size:13px;font-weight:600;color:${c.mode==='monitor'?'var(--amber)':'var(--red)'}">${c.mode==='monitor'?'Monitor only — ':''}Weather ${verb} ${escH(what)}</div>
+    <ul style="margin:6px 0 0 18px;padding:0;font-size:13px">${reasons.map(x=>'<li>'+escH(x)+'</li>').join('')}</ul>
+    ${e.site_paused&&c.mode==='enforce'?'<div class="sm-hint" style="margin-top:6px">Website shows "paused"'+(e.note?': '+escH(e.note):'')+'</div>':''}`;
+}
+function _wxRuleRow(r,i){
+  const opts=Object.entries(wx.metrics).map(([k,v])=>`<option value="${k}"${r.metric===k?' selected':''}>${escH(v[0])}</option>`).join('');
+  const unit=(wx.metrics[r.metric]||['',''])[1];
+  const isWet=r.metric==='rain_wet';
+  const clearDir=r.op==='>'?'below':'above';
+  const set=(f)=>`wx.config.rules[${i}].${f}`;
+  return `<div style="border:1px solid var(--border);border-radius:10px;padding:12px;display:grid;gap:8px">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <label style="display:flex;align-items:center;gap:6px;font-size:13px"><input type="checkbox" ${r.enabled?'checked':''} onchange="${set('enabled')}=this.checked;wxDirty=true">On</label>
+      <input class="sm-input" style="flex:1;min-width:140px;font-weight:600" placeholder="Rule name" value="${escH(r.name||'')}" oninput="${set('name')}=this.value;wxDirty=true">
+      <span id="wx-chip-${escH(r.id||'')}"></span>
+      <button class="sm-btn danger sm" title="Remove" onclick="wx.config.rules.splice(${i},1);wxDirty=true;_wxRenderRules()">${_ico('trash')}</button>
+    </div>
+    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13px">
+      <span style="color:var(--sub)">When</span>
+      <select class="sm-input" style="width:auto" onchange="${set('metric')}=this.value;if(this.value==='rain_wet'){${set('op')}='>';${set('value')}=0.5;}wxDirty=true;_wxRenderRules()">${opts}</select>
+      ${isWet?'<span>is wet</span>':`<select class="sm-input" style="width:auto" onchange="${set('op')}=this.value;wxDirty=true;_wxRenderRules()"><option value=">"${r.op==='>'?' selected':''}>is above</option><option value="<"${r.op==='<'?' selected':''}>is below</option></select>
+      <input type="number" step="any" class="sm-input" style="width:90px" value="${r.value??''}" oninput="${set('value')}=this.value;wxDirty=true"><span style="color:var(--sub)">${escH(unit)}</span>`}
+    </div>
+    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13px">
+      <span style="color:var(--sub)">Then</span>
+      <select class="sm-input" style="width:auto" onchange="${set('action')}=this.value;wxDirty=true;_wxRenderRules()">
+        <option value="skip"${r.action==='skip'?' selected':''}>Skip scheduled shows</option>
+        <option value="stop"${r.action==='stop'?' selected':''}>Stop show &amp; background</option>
+        <option value="brightness"${r.action==='brightness'?' selected':''}>Set brightness</option>
+      </select>
+      ${r.action==='brightness'?`<input type="number" min="0" max="200" class="sm-input" style="width:80px" value="${r.brightness??60}" oninput="${set('brightness')}=this.value;wxDirty=true"><span style="color:var(--sub)">%</span>`:''}
+    </div>
+    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13px">
+      <span style="color:var(--sub)">Clears when ${isWet?'dry':'back '+clearDir}</span>
+      ${isWet?'':`<input type="number" step="any" class="sm-input" style="width:90px" placeholder="${escH(String(r.value??''))}" value="${r.clear_value??''}" oninput="${set('clear_value')}=this.value;wxDirty=true"><span style="color:var(--sub)">${escH(unit)}</span>`}
+      <span style="color:var(--sub)">for</span>
+      <input type="number" min="0" max="240" class="sm-input" style="width:70px" value="${r.clear_minutes??10}" oninput="${set('clear_minutes')}=this.value;wxDirty=true"><span style="color:var(--sub)">min</span>
+    </div>
+    ${r.action!=='brightness'?`<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px">
+      <label style="display:flex;align-items:center;gap:6px;white-space:nowrap"><input type="checkbox" ${r.site_paused?'checked':''} onchange="${set('site_paused')}=this.checked;wxDirty=true">Show "paused" on website</label>
+      <input class="sm-input" style="flex:1;min-width:180px" placeholder="Note for visitors, e.g. Shows paused for high winds" value="${escH(r.note||'')}" oninput="${set('note')}=this.value;wxDirty=true">
+    </div>`:''}
+  </div>`;
+}
+function _wxRenderRules(){
+  const box=document.getElementById('wx-rules');if(!box)return;
+  const rs=wx.config.rules||[];
+  box.innerHTML=rs.length?rs.map(_wxRuleRow).join(''):'<div style="font-size:13px;color:var(--mut)">No rules yet — start from a preset below.</div>';
+  _wxRuleChips();
+}
+function _wxRuleChips(){
+  const st=(wx.state&&wx.state.rules)||{};
+  (wx.config.rules||[]).forEach(r=>{
+    const el=document.getElementById('wx-chip-'+r.id);if(!el)return;
+    const s=st[r.id];
+    el.innerHTML=!r.enabled||wx.config.mode==='off'?'':!s?'':s.active?'<span class="sm-pill bad">Active</span>':'<span class="sm-pill ok">Clear</span>';
+  });
+}
+function wxAddRule(key){
+  const p=WX_PRESETS[key]||{name:'',metric:'gust_mph',op:'>',value:20,clear_value:'',clear_minutes:10,action:'skip',site_paused:true,note:''};
+  wx.config.rules.push({id:'w'+Date.now().toString(36),enabled:true,brightness:60,...p});
+  wxDirty=true;_wxRenderRules();
+}
+function renderWeather(){
+  const el=document.getElementById('sm-weather');el.dataset.built='1';
+  const c=wx.config;
+  const modeBtn=(m,lbl,desc)=>`<button class="sm-btn ${c.mode===m?'solid':'ghost'} sm" onclick="wx.config.mode='${m}';wxDirty=true;renderWeather()" title="${escH(desc)}">${lbl}</button>`;
+  el.innerHTML=`
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;align-items:stretch">
+    <div class="sm-card" style="grid-column:span 2">
+      <div class="sm-ct" style="margin-bottom:10px">Live conditions</div>
+      <div id="wx-live">${_wxLiveHtml()}</div>
+    </div>
+    <div class="sm-card">
+      <div class="sm-ct" style="margin-bottom:8px">Weather rules</div>
+      <div style="display:flex;gap:6px;margin-bottom:10px">${modeBtn('off','Off','Readings only')}${modeBtn('monitor','Monitor','Evaluate and log what would happen, but take no action')}${modeBtn('enforce','Enforce','Act on the rules')}</div>
+      <div class="sm-hint" style="margin-bottom:10px">${c.mode==='off'?'Nothing is acted on.':c.mode==='monitor'?'Rules are evaluated and logged — no shows are skipped. Good for building trust first.':'Rules are live: shows can be skipped/stopped and brightness changed.'}</div>
+      <div id="wx-eval">${_wxEvalHtml()}</div>
+    </div>
+  </div>
+  <div class="sm-card" style="margin-top:16px">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:24px;align-items:start">
+      <div style="display:grid;gap:12px;align-content:start">
+        <div style="font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--mut);font-weight:700;border-bottom:1px solid var(--border);padding-bottom:6px">Station</div>
+        <label class="sm-lbl" style="margin:0">Bluetooth address (MAC)
+          <div style="display:flex;gap:6px"><input id="wx-mac" class="sm-input" style="flex:1;font-family:var(--mono)" placeholder="AA:BB:CC:DD:EE:FF" value="${escH(c.mac||'')}" oninput="wx.config.mac=this.value.trim();wxDirty=true">
+          <button class="sm-btn ghost sm" onclick="wxScan()">${_ico('refresh')}Scan</button></div></label>
+        <div id="wx-scan"></div>
+        <label class="sm-lbl" style="margin:0;max-width:240px">Treat as offline after (min)<input type="number" min="1" max="60" class="sm-input" value="${c.stale_minutes||5}" oninput="wx.config.stale_minutes=this.value;wxDirty=true"></label>
+        <div class="sm-hint">Shelly BLU WS90 (BTHome). Read locally over Bluetooth — no cloud or gateway. If the station goes offline, rules pause and shows run normally.</div>
+      </div>
+      <div style="display:grid;gap:12px;align-content:start">
+        <div style="font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--mut);font-weight:700;border-bottom:1px solid var(--border);padding-bottom:6px">Rules</div>
+        <div id="wx-rules" style="display:grid;gap:10px"></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          <span style="font-size:12px;color:var(--sub)">Add:</span>
+          <button class="sm-btn ghost sm" onclick="wxAddRule('wind')">${_ico('plus')}High wind</button>
+          <button class="sm-btn ghost sm" onclick="wxAddRule('rain')">${_ico('plus')}Rain</button>
+          <button class="sm-btn ghost sm" onclick="wxAddRule('dark')">${_ico('plus')}Not dark yet</button>
+          <button class="sm-btn ghost sm" onclick="wxAddRule('storm')">${_ico('plus')}Severe wind</button>
+          <button class="sm-btn ghost sm" onclick="wxAddRule('boost')">${_ico('plus')}Twilight boost</button>
+          <button class="sm-btn ghost sm" onclick="wxAddRule('')">${_ico('plus')}Custom</button>
+        </div>
+      </div>
+    </div>
+    <div style="border-top:1px solid var(--border);margin-top:16px;padding-top:14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <button class="sm-btn solid" onclick="wxSave()">Save weather settings</button>
+      <span class="sm-hint">When several rules are active at once, Stop beats Skip, and the lowest brightness wins.</span>
+    </div>
+  </div>`;
+  _wxRenderRules();
+}
+async function wxScan(){
+  const box=document.getElementById('wx-scan');if(!box)return;
+  box.innerHTML='<div style="font-size:12px;color:var(--sub)">Scanning Bluetooth for ~8 seconds…</div>';
+  const j=await fetch(AJAX+'&action=scan_weather').then(r=>r.json()).catch(()=>({error:'network',devices:[]}));
+  const ds=j.devices||[];
+  if(j.error&&!ds.length){box.innerHTML='<div style="font-size:12px;color:var(--red)">'+escH(j.error)+'</div>';return;}
+  if(!ds.length){box.innerHTML='<div style="font-size:12px;color:var(--sub)">No BTHome stations found nearby.</div>';return;}
+  box.innerHTML=ds.map(d=>`<button class="sm-btn ghost sm" style="margin:0 6px 6px 0" onclick="document.getElementById('wx-mac').value='${escH(d.mac)}';wx.config.mac='${escH(d.mac)}';wxDirty=true;document.getElementById('wx-scan').innerHTML=''">${escH(d.name||'(no name)')} · <span style="font-family:var(--mono)">${escH(d.mac)}</span> · ${d.rssi} dBm</button>`).join('');
+}
+async function wxSave(){
+  const c=wx.config;
+  const body={mac:c.mac||'',mode:c.mode,stale_minutes:+c.stale_minutes||5,rules:(c.rules||[]).map(r=>({...r,value:r.value===''?0:+r.value,clear_value:(r.clear_value===''||r.clear_value==null)?'':+r.clear_value,clear_minutes:+r.clear_minutes||0,brightness:+r.brightness||0}))};
+  const j=await fetch(AJAX+'&action=save_weather',{method:'POST',body:JSON.stringify(body)}).then(r=>r.json()).catch(()=>({error:'network'}));
+  if(j.ok){wxDirty=false;toast('Weather settings saved','ok');wxFetch(true);}else toast(j.error||'Save failed','err');
 }
 
 /* ── SYSTEM TAB (backup / restore / diagnostics) ── */
