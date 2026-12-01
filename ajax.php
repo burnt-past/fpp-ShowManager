@@ -221,6 +221,33 @@ function sm_weather_cfg($settings) {
     $c = file_exists($f) ? (json_decode(file_get_contents($f), true) ?: []) : [];
     return $c + ['mac' => '', 'mode' => 'off', 'stale_minutes' => 5, 'rules' => []];
 }
+// Compact weather summary for the Status page and kiosk (null = no station set).
+function sm_weather_summary($settings) {
+    $wc = sm_weather_cfg($settings);
+    if (($wc['mac'] ?? '') === '') return null;
+    $r = json_decode(@file_get_contents('/tmp/showmanager_weather.json') ?: 'null', true);
+    $s = json_decode(@file_get_contents('/tmp/showmanager_weather_state.json') ?: 'null', true);
+    $age  = (is_array($r) && isset($r['ts'])) ? (int)round(time() - $r['ts']) : null;
+    $eff  = (is_array($s) && (time() - (float)($s['ts'] ?? 0)) < 120) ? ($s['effect'] ?? []) : [];
+    $why  = $eff['reasons'] ?? [];
+    return [
+        'live'          => $age !== null && $age <= (int)$wc['stale_minutes'] * 60,
+        'age_s'         => $age,
+        'mode'          => $wc['mode'],
+        'wind_mph'      => $r['wind_mph'] ?? null,
+        'gust_mph'      => $r['gust_mph'] ?? null,
+        'temp_f'        => $r['temp_f'] ?? null,
+        'rain_rate_mmh' => $r['rain_rate_mmh'] ?? null,
+        'lux'           => $r['illuminance_lux'] ?? null,
+        'hold'          => $why ? [
+            'enforced'   => $wc['mode'] === 'enforce',
+            'skip'       => !empty($eff['skip']),
+            'stop'       => !empty($eff['stop']),
+            'brightness' => $eff['brightness'] ?? null,
+            'reasons'    => $why,
+        ] : null,
+    ];
+}
 
 // Resolve the box's local timezone so each show's ISO offset is correct across
 // the PST/PDT change (e.g. -08:00 in December, -07:00 in summer) rather than a
@@ -396,6 +423,7 @@ switch ($_GET['action'] ?? '') {
             'bg_music_playlist' => $bgcfg['music']['playlist'] ?? '',
             'announce_vol'      => isset($hwcfg['announce_vol']) ? (float)$hwcfg['announce_vol'] : 0.75,
             'running_effects'   => sm_running_effects(),
+            'weather'           => sm_weather_summary($settings),
         ]);
         break;
 

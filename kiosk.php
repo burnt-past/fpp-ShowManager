@@ -115,6 +115,7 @@ option{background:var(--card);color:var(--text)}
           <span id="k-state" style="font-size:clamp(22px,3.8vh,34px);font-weight:900;letter-spacing:-.01em;line-height:1;color:var(--sub)">…</span>
         </div>
         <div id="k-sub" style="font-size:clamp(14px,2.2vh,19px);font-weight:700;margin-top:8px"></div>
+        <div id="k-wx" style="margin-top:10px;font-size:clamp(13px,1.9vh,16px);color:var(--sub);display:none"></div>
       </div>
       <div class="card" style="flex:1;min-height:0;overflow:auto">
         <div class="klabel" style="margin-bottom:6px">Today's Schedule</div>
@@ -219,6 +220,7 @@ async function pollSlow(){
   ]);
   state.disabledUntil=ov.disabled_until||null;
   state.bgMusic=st.bg_music_playlist||'';
+  state.wx=st.weather||null;
   const today=fmtDate(new Date());
   const ents=(sched.entries||[]).filter(e=>e.date===today);
   const blk=ents.filter(e=>e.type==='blackout');
@@ -233,6 +235,23 @@ async function pollSlow(){
 }
 async function poll(){await Promise.all([pollSlow(),pollFast()]);}
 
+function renderWx(){
+  const el=document.getElementById('k-wx');if(!el)return;
+  const w=state.wx;
+  if(!w){el.style.display='none';return;}
+  el.style.display='';
+  const n=(v,u)=>v==null?'—':(Math.round(v*10)/10)+u;
+  let line=!w.live?'Weather station offline'
+    :'Wind '+n(w.wind_mph,' mph')+(w.gust_mph!=null?' (gust '+n(w.gust_mph,'')+')':'')+' · '+n(w.temp_f,'°F')
+      +(w.rain_rate_mmh>0?' · rain '+n(w.rain_rate_mmh,' mm/h'):'');
+  let hold='';
+  if(w.hold){
+    const h=w.hold,what=h.stop?'shows & background stopped':h.skip?'shows paused':('brightness '+h.brightness+'%');
+    const c=h.enforced?'var(--red)':'var(--amber)';
+    hold=`<div style="margin-top:6px;font-weight:800;color:${c}">${h.enforced?'WEATHER HOLD — '+what:'Weather alert'}: ${h.reasons.map(escH).join('; ')}</div>`;
+  }
+  el.innerHTML=escH(line)+hold;
+}
 function render(){
   const dot=document.getElementById('k-dot');
   const st=document.getElementById('k-state');
@@ -256,8 +275,10 @@ function render(){
   }else{
     dot.style.background='var(--mut)';dot.style.boxShadow='none';dot.style.animation='none';
     st.style.color='var(--sub)';st.textContent='IDLE';
-    sub.textContent=state.nextIdx>=0?('Next show '+state.shows[state.nextIdx].time):'No more shows today';
+    const held=state.wx&&state.wx.hold&&state.wx.hold.enforced&&(state.wx.hold.skip||state.wx.hold.stop);
+    sub.textContent=state.nextIdx>=0?('Next show '+state.shows[state.nextIdx].time+(held?' — on weather hold':'')):'No more shows today';
   }
+  renderWx();
   document.getElementById('k-enable').style.display=state.disabledUntil?'':'none';
   // Start is greyed out only while an actual show is running — background
   // music can be interrupted by starting a show.

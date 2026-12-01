@@ -385,6 +385,9 @@ function _sysHtml(fpp,xr,running){
   // matches FPP even for orphaned/manually-started effects.
   const runEff=(xr.running_effects&&xr.running_effects.length)?xr.running_effects.join(', '):'';
   if((bg&&bg.effect_enabled)||runEff) rows.push(['BG Effect',runEff?'ok':'idle',runEff||'Idle']);
+  const w=xr.weather;
+  if(w) rows.push(['Weather',!w.live?'bad':(w.hold&&w.hold.enforced)?'bad':(w.hold?'idle':'ok'),
+    !w.live?'Station offline':(w.hold&&w.hold.enforced)?'Hold active':((w.wind_mph??'—')+' mph · '+(w.temp_f??'—')+'°F')]);
   return rows.map(([l,st,txt])=>`
   <div style="display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--border)">
     <span style="font-size:14px">${l}</span>
@@ -475,6 +478,18 @@ function _timelineHtml(d){
     <div id="sm-next-label" style="font-size:12px;color:var(--sub);margin-bottom:12px">&nbsp;</div>
     ${rows}`;
 }
+function _wxWhat(h){
+  return [h.stop?'stopping the show & background':'',(!h.stop&&h.skip)?'skipping scheduled shows':'',h.brightness!=null?'brightness at '+h.brightness+'%':''].filter(Boolean).join(', ');
+}
+function _wxHoldHtml(w){
+  if(!w||!w.hold)return '';
+  const h=w.hold,c=h.enforced?'var(--red)':'var(--amber)';
+  return `<div class="sm-card" style="border-left:3px solid ${c}">
+    <div class="sm-ct" style="margin-bottom:6px;display:flex;align-items:center;gap:7px"><span style="color:${c};display:inline-flex">${_ico('warn')}</span>${h.enforced?'Weather hold — '+escH(_wxWhat(h)):'Weather alert (monitor only) — would be '+escH(_wxWhat(h))}</div>
+    ${h.reasons.map(r=>`<div style="font-size:13px;padding:2px 0">• ${escH(r)}</div>`).join('')}
+    <div class="sm-hint" style="margin-top:6px">${h.enforced?'Manual Run Show still works. ':''}Details on the <a href="#" onclick="smTab('weather');return false">Weather tab</a>.</div>
+  </div>`;
+}
 function _warnHtml(ws){
   if(!ws||!ws.length)return '';
   const hasBad=ws.some(w=>w.level==='bad');
@@ -522,6 +537,7 @@ async function renderStatus(){
   await _refreshSongMeta((fpp.status===1||fpp.status==='playing')?(fpp.current_song||''):'');
   el.innerHTML=`
 <div style="display:flex;flex-direction:column;gap:16px">
+  <div id="sm-wxhold">${_wxHoldHtml(xr.weather)}</div>
   <div id="sm-warnings">${_warnHtml(warn.warnings)}</div>
   <div class="sm-card" style="padding:20px 22px">
     <div id="sm-hero">${_heroHtml(fpp,xr)}</div>
@@ -596,6 +612,7 @@ async function _tick(){
   const scEl=document.getElementById('sm-sched');if(scEl)scEl.innerHTML=_timelineHtml(d);
   _updateCountdown();
   const sysEl=document.getElementById('sm-sys');if(sysEl)sysEl.innerHTML=_sysHtml(fpp,xr,log.running);
+  const wxEl=document.getElementById('sm-wxhold');if(wxEl)wxEl.innerHTML=_wxHoldHtml(xr.weather);
   _volSync('music',Math.round((xr.xr18_fader??0)*100));
   _volSync('ann',Math.round((xr.announce_vol??0.75)*100));
   if(!logPaused){const lc=document.getElementById('sm-log-content');if(lc){lc.textContent=log.lines.join('\n')||'(empty)';lc.scrollTop=lc.scrollHeight;}}
