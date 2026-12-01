@@ -1439,14 +1439,29 @@ function lkImport(){
   lkDirty=true;renderLocks();
   toast(n?`Imported ${n} lock${n>1?'s':''} — check them, then Save`:'Nothing selected',n?'ok':'err');
 }
+// POST to the plugin and always come back with an object. If the reply isn't
+// JSON (a PHP warning/error page), surface the HTTP status and the start of
+// the reply instead of a vague "network" error, so the cause is visible.
+async function _lkPost(action,body){
+  let r;
+  try{r=await fetch(AJAX+'&action='+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});}
+  catch(e){return {error:'Could not reach the box: '+e.message};}
+  const txt=await r.text();
+  try{return JSON.parse(txt);}
+  catch(e){
+    const plain=txt.replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim().slice(0,240);
+    console.error('Show Manager '+action+' reply (HTTP '+r.status+'):',txt);
+    return {error:'Server reply HTTP '+r.status+(plain?': '+plain:' (empty)')};
+  }
+}
 async function lkTest(i,which){
-  const j=await fetch(AJAX+'&action=lock_test',{method:'POST',body:JSON.stringify({lock:lk.config.locks[i],which})}).then(r=>r.json()).catch(()=>({error:'network'}));
+  const j=await _lkPost('lock_test',{lock:lk.config.locks[i],which});
   toast(j.ok?`Ran ${j.command.command}`:(j.error||('FPP said: '+(j.result||'error'))),j.ok?'ok':'err');
 }
 async function lkSave(){
   const bad=(lk.config.locks||[]).find(l=>l.enabled&&(l.kind==='command'?!(l.on&&l.on.command):!(l.models||[]).length));
   if(bad){toast('"'+(bad.name||'Lock')+'" needs '+(bad.kind==='command'?'an On command':'at least one model'),'err');return;}
-  const j=await fetch(AJAX+'&action=save_locks',{method:'POST',body:JSON.stringify({locks:lk.config.locks})}).then(r=>r.json()).catch(()=>({error:'network'}));
+  const j=await _lkPost('save_locks',{locks:lk.config.locks});
   if(j.ok){lkDirty=false;lk.config.locks=j.locks;toast('Fixtures saved — applied within 15 s','ok');renderLocks();setTimeout(()=>lkFetch(false),16000);}
   else toast(j.error||'Save failed','err');
 }

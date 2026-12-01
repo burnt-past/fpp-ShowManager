@@ -1,5 +1,9 @@
 <?php
 header('Content-Type: application/json');
+// Every reply here is JSON. Never let a PHP notice/warning print into it (that
+// turns a successful save into "network error" in the UI) — log it instead.
+ini_set('display_errors', '0');
+ini_set('log_errors', '1');
 
 $scheduleFile = $settings['configDirectory'] . "/ShowManagerSchedule.config";
 $schedule = file_exists($scheduleFile)
