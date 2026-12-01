@@ -111,3 +111,22 @@ now** sends it immediately.
 - [ ] Tonight's times on the site match the controller exactly
 - [ ] Setting the site to paused changes its banner within a minute
 - [ ] Verified on a phone over cellular, not just plaza wifi
+
+### Weather (optional)
+
+When a weather station is set up and reporting, the feed also includes current
+conditions. The block is **omitted** when there's no station or it's offline, so
+treat it as optional:
+
+```json
+"weather": {
+  "updated": "2026-12-05T18:02:11-08:00",
+  "tempF": 54, "humidity": 81,
+  "windMph": 16, "gustMph": 28, "windDir": "SW",
+  "rainRateMmH": 0, "raining": false
+}
+```
+
+Any field may be missing if the station hasn't reported it yet. An active
+weather hold (e.g. high wind) already shows up as `status: "paused"` with its
+`statusNote`, so the site doesn't need to infer holds from these numbers.

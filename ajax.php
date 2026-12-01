@@ -381,6 +381,24 @@ function sm_build_public_schedule($settings, $schedule) {
     }
     if ($events) $feed['events'] = $events;
 
+    // Current conditions from the weather station, when it is reporting.
+    // Public, harmless data; omitted entirely when no station / offline.
+    $wcf = sm_weather_cfg($settings);
+    if (($wcf['mac'] ?? '') !== '') {
+        $wr = json_decode(@file_get_contents('/tmp/showmanager_weather.json') ?: 'null', true);
+        if (is_array($wr) && isset($wr['ts']) && ($now - $wr['ts']) <= (int)$wcf['stale_minutes'] * 60) {
+            $dirs = ['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'];
+            $w = ['updated' => date('c', (int)$wr['ts'])];
+            if (isset($wr['temp_f']))        $w['tempF']       = round((float)$wr['temp_f']);
+            if (isset($wr['humidity_pct']))  $w['humidity']    = (int)round((float)$wr['humidity_pct']);
+            if (isset($wr['wind_mph']))      $w['windMph']     = round((float)$wr['wind_mph']);
+            if (isset($wr['gust_mph']))      $w['gustMph']     = round((float)$wr['gust_mph']);
+            if (isset($wr['wind_dir_deg']))  $w['windDir']     = $dirs[(int)round(fmod((float)$wr['wind_dir_deg'] + 360, 360) / 22.5) % 16];
+            if (isset($wr['rain_rate_mmh'])) { $w['rainRateMmH'] = round((float)$wr['rain_rate_mmh'], 1); $w['raining'] = $wr['rain_rate_mmh'] >= 0.2; }
+            $feed['weather'] = $w;
+        }
+    }
+
     return $feed;
 }
 
