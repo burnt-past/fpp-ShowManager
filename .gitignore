@@ -8,3 +8,6 @@
 # Python bytecode from the daemons.
 __pycache__/
 *.pyc
+
+# graphify knowledge-graph output (local analysis, not part of the plugin)
+/graphify-out/
