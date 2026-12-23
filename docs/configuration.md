@@ -2,7 +2,7 @@
 
 All settings are JSON files in `/home/fpp/media/config/`. The plugin's tabs write them and the daemons read them — the scheduler picks up changes within about a minute without a restart. You can edit them directly if needed.
 
-The plugin also writes a few coordination files under `/tmp` (see [Runtime files](#runtime-files)); those are not configuration and should not be edited.
+The plugin also writes a few coordination files under `/tmp` (see [How the parts talk](#how-the-parts-talk)); those are not configuration and should not be edited.
 
 ---
 
@@ -311,19 +311,57 @@ to expose only this path via a tunnel without putting the box on the internet.
 
 ---
 
-## Runtime files (`/tmp`)
+## How the parts talk
 
-Not configuration — coordination state, safe to delete when the daemons are stopped.
+Show Manager is several separate programs, not one. They never call each other's
+functions. They talk through **FPP's HTTP API**, **AJAX requests**, and small
+**files in `/tmp`**, so a change to one of these channels can break a part that
+looks unrelated in the code. These channels are the plugin's internal contract.
 
-| File | Purpose |
+```
+ Browser                PHP (Apache)                 Python daemons                    FPP
+ ───────                ────────────                 ──────────────                    ───
+ app.php ─┐                                     ┌─ show_scheduler.py ──HTTP──▶ fppd API
+ kiosk.php┼─ AJAX ──▶ ajax.php ── /tmp files ──┼─ xr18_bridge.py ──OSC/UDP──▶ XR18 mixer
+          │              │  ▲                  └─ weather_ble.py ◀─Bluetooth── WS90 station
+          │              │  └──── HTTP 127.0.0.1 ── feed server (in show_scheduler.py)
+          │              └──HTTP──▶ fppd API (effects, models, commands)
+ FPP boot ── scripts/postStart.sh ── scripts/restart_daemons.sh ── starts all three daemons
+```
+
+### Requests that cross from the UI to a daemon
+
+| Action | Path |
 |---|---|
-| `xr18_pause_sync` | Set while an announcement ducks; pauses the bridge's fader sync |
-| `xr18_current_fader` | Current music fader level, shared bridge → scheduler |
-| `showmanager_bg_status.json` | Live background music/effect status the Status tab reads |
-| `showmanager_run_now` | A Run Show request the scheduler picks up (deleted once consumed) |
-| `showmanager_cloud_backup_day` | Date of the last successful nightly Dropbox backup (de-dupes to once/day) |
-| `showmanager_scheduler.lock` | Single-instance lock (flock) so only one scheduler runs |
-| `showmanager_bridge.lock` | Single-instance lock (flock) so only one XR18 bridge runs |
+| **Run Show** (Status tab, kiosk Start) | `runShow()` in `app.php` → `ajax.php?action=trigger_show` → writes `/tmp/showmanager_run_now` → `_runnow_loop()` in `show_scheduler.py` reads and deletes it → `_run_show()` (full show pipeline) |
+| **Music level slider** | `ajax.php?action=set_music_level` → OSC straight to the mixer, and writes `/tmp/xr18_current_fader` so the scheduler restores that level after ducking for an announcement |
+| **Save any settings tab** | `ajax.php` writes `ShowManager*.config` → the daemons re-read their config file each loop (no restart needed) |
+| **Restart / import a backup** | `ajax.php` → `scripts/restart_daemons.sh` (kill-first, then start all daemons) |
+| **Website feed** | the tunnel hits the feed server on `127.0.0.1:<feed_port>` inside `show_scheduler.py` → it fetches `ajax.php?action=public_schedule` over localhost → JSON back out |
+
+### Runtime files (`/tmp`)
+
+Not configuration: coordination state, safe to delete while the daemons are stopped.
+
+| File | Written by | Read by | Purpose |
+|---|---|---|---|
+| `showmanager_run_now` | `ajax.php` (`trigger_show`) | `show_scheduler.py` (`_runnow_loop`) | A Run Show request; deleted once consumed |
+| `showmanager_weather.json` | `weather_ble.py` | `show_scheduler.py` (`_weather_loop`), `ajax.php` (Weather tab, Status/kiosk summary, feed, diagnostics) | Latest merged station reading, with `ts` |
+| `showmanager_weather_state.json` | `show_scheduler.py` (`_weather_loop`) | `ajax.php` (Weather tab, Status hold banner, feed `paused`/`weather`) | Rule evaluation: active rules and the effect (skip/stop/brightness/effects) |
+| `showmanager_locks_state.json` | `show_scheduler.py` (`_locks_loop`) | `show_scheduler.py` (on restart), `ajax.php` (Fixtures tab, Status row) | Which fixture locks are applied, with their OFF commands |
+| `showmanager_bg_status.json` | `show_scheduler.py` (`_apply_background`) | `ajax.php` (`get_status`) | Live background music/effect status for the Status tab |
+| `xr18_current_fader` | `xr18_bridge.py`, `ajax.php` (`set_music_level`) | `show_scheduler.py`, `ajax.php` (`get_status`) | Current music fader level |
+| `xr18_pause_sync` | `show_scheduler.py` (during announcements) | `xr18_bridge.py` | Pauses the bridge's fader sync while music is ducked; the scheduler's watchdog removes it if stale (>5 min) |
+| `showmanager_cloud_backup_day` | `show_scheduler.py` | `show_scheduler.py` | Date of the last nightly Dropbox backup (once a day) |
+| `showmanager_scheduler.lock` | `show_scheduler.py` | `show_scheduler.py` | Single-instance lock (flock) |
+| `showmanager_bridge.lock` | `xr18_bridge.py` | `xr18_bridge.py` | Single-instance lock (flock) |
+| `showmanager_weather.lock` | `weather_ble.py` | `weather_ble.py` | Single-instance lock (flock) |
+
+The two weather files are replaced atomically (written to a temp file, then
+renamed), so a reader never sees half a reading. The others are small plain
+writes. Readers treat a missing, unreadable or stale file as "no data": for
+example, a weather reading older than the offline limit releases every weather
+hold.
 
 ---
 

@@ -95,6 +95,8 @@ Two daemons run alongside FPP:
 - **`xr18_bridge.py`** — holds the announcement channel at its own level and listens to the mixer over OSC (UDP 10024), mirroring manual music‑fader moves into the shared fader state so the UI and ducking track the real board. (The scheduler and Status sliders drive the fader outward; FPP volume is not used.)
 - **`show_scheduler.py`** — background loops: the **schedule** loop (shows, pre‑show announcements, brightness fade), the **daytime** announcer, the **background** loop (music/effect windows), a **watchdog**, a **run‑now** loop (the Status tab's Run Show), plus the **weather rules**, **fixture locks**, website feed and backup loops. It drives FPP through its HTTP API and the brightness plugin.
 
+The UI, `ajax.php` and the daemons talk only through AJAX, FPP's HTTP API and a few files in `/tmp` — see [How the parts talk](docs/configuration.md#how-the-parts-talk) for who writes and reads each one.
+
 They coordinate through small files in `/tmp` (a pause‑sync flag during announcements, the current fader level, a manual‑stop flag, and the background status the UI reads).
 
 **Around a show:** the brightness fades down through the pre‑show window → at show time the background overlay effect is stopped and brightness snaps to normal → the show playlist starts → the scheduler waits for that playlist to end (tracking it by name) → background resumes per its schedule, idle fader level restores, and the lights snap to 0 and fade back up to normal over the post‑show fade.
