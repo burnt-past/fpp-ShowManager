@@ -10,6 +10,15 @@ $schedule = file_exists($scheduleFile)
     ? (json_decode(file_get_contents($scheduleFile), true) ?? ['entries' => [], 'rules' => []])
     : ['entries' => [], 'rules' => []];
 
+// First $n characters of a UTF-8 string. Not mb_substr(): FPP doesn't install
+// PHP's mbstring, so calling it is a fatal error (an empty HTTP 500) on a real
+// player. Likewise avoid the calendar extension, which FPP 10 turns off.
+function sm_cut($str, $n) {
+    $str = (string)$str;
+    if (preg_match('/^.{0,' . (int)$n . '}/us', $str, $m)) return $m[0];
+    return substr(preg_replace('/[^\x20-\x7E]/', '', $str), 0, $n);   // not valid UTF-8
+}
+
 // Expand a single rule into virtual show entries for a given YYYY-MM prefix.
 function expand_rule_for_month($rule, $prefix) {
     $out   = [];
@@ -28,7 +37,7 @@ function expand_rule_for_month($rule, $prefix) {
     }
 
     [$y, $m] = explode('-', $prefix);
-    $daysInMonth = cal_days_in_month(CAL_GREGORIAN, (int)$m, (int)$y);
+    $daysInMonth = (int)date('t', mktime(0, 0, 0, (int)$m, 1, (int)$y));
 
     for ($d = 1; $d <= $daysInMonth; $d++) {
         $date = sprintf('%s-%02d', $prefix, $d);
@@ -277,10 +286,10 @@ function sm_lock_point($p) {
 }
 function sm_lock_cmd($c) {
     if (!is_array($c)) return null;
-    $cmd = mb_substr(trim((string)($c['command'] ?? '')), 0, 80);
+    $cmd = sm_cut(trim((string)($c['command'] ?? '')), 80);
     if ($cmd === '') return null;
     $args = [];
-    foreach (array_slice((array)($c['args'] ?? []), 0, 20) as $a) $args[] = mb_substr((string)$a, 0, 500);
+    foreach (array_slice((array)($c['args'] ?? []), 0, 20) as $a) $args[] = sm_cut((string)$a, 500);
     return ['command' => $cmd, 'args' => $args];
 }
 // Sanitize one lock from the UI and derive its ON/OFF commands.
@@ -292,7 +301,7 @@ function sm_lock_clean($l) {
     $out = [
         'id'              => preg_replace('/[^A-Za-z0-9_-]/', '', (string)($l['id'] ?? '')) ?: uniqid('l'),
         'enabled'         => !empty($l['enabled']),
-        'name'            => mb_substr(trim((string)($l['name'] ?? '')), 0, 60),
+        'name'            => sm_cut(trim((string)($l['name'] ?? '')), 60),
         'days'            => $days,
         'start'           => sm_lock_point($l['start'] ?? []),
         'end'             => sm_lock_point($l['end'] ?? []),
@@ -304,7 +313,7 @@ function sm_lock_clean($l) {
     ];
     if ($kind === 'fill') {
         $models = [];
-        foreach ((array)($l['models'] ?? []) as $m) { $m = trim((string)$m); if ($m !== '' && strpos($m, ',') === false) $models[] = mb_substr($m, 0, 100); }
+        foreach ((array)($l['models'] ?? []) as $m) { $m = trim((string)$m); if ($m !== '' && strpos($m, ',') === false) $models[] = sm_cut($m, 100); }
         $color = preg_match('/^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/', (string)($l['color'] ?? '')) ? strtoupper($l['color']) : '#FFFFFF';
         $state = in_array($l['state'] ?? 'Enabled', ['Enabled', 'Transparent', 'TransparentRGB'], true) ? $l['state'] : 'Enabled';
         $out += ['models' => $models, 'color' => $color, 'state' => $state];
@@ -361,7 +370,7 @@ function sm_fpp_command($cmd) {
     $res = @file_get_contents('http://localhost/api/command', false, $ctx);
     $code = 0;
     foreach ($http_response_header ?? [] as $h) if (preg_match('#^HTTP/\S+\s+(\d+)#', $h, $m)) $code = (int)$m[1];
-    return ['ok' => $res !== false && $code < 400, 'result' => is_string($res) ? mb_substr($res, 0, 300) : ''];
+    return ['ok' => $res !== false && $code < 400, 'result' => is_string($res) ? sm_cut($res, 300) : ''];
 }
 
 // Resolve the box's local timezone so each show's ISO offset is correct across
@@ -1391,7 +1400,7 @@ switch ($_GET['action'] ?? '') {
             $rules[] = [
                 'id'            => preg_replace('/[^A-Za-z0-9_-]/', '', (string)($r['id'] ?? '')) ?: uniqid('w'),
                 'enabled'       => !empty($r['enabled']),
-                'name'          => mb_substr(trim((string)($r['name'] ?? '')), 0, 40),
+                'name'          => sm_cut(trim((string)($r['name'] ?? '')), 40),
                 'metric'        => $metric,
                 'op'            => ($r['op'] ?? '>') === '<' ? '<' : '>',
                 'value'         => (float)($r['value'] ?? 0),
@@ -1401,11 +1410,11 @@ switch ($_GET['action'] ?? '') {
                 'brightness'    => max(0, min(200, (int)($r['brightness'] ?? 60))),
                 // Only skip/stop rules flip the website banner.
                 'site_paused'   => in_array($action, ['skip', 'stop'], true) && !empty($r['site_paused']),
-                'effect'        => $action === 'effect' ? mb_substr(trim((string)($r['effect'] ?? '')), 0, 120) : '',
+                'effect'        => $action === 'effect' ? sm_cut(trim((string)($r['effect'] ?? '')), 120) : '',
                 'effect_type'   => ($r['effect_type'] ?? 'eseq') === 'fseq' ? 'fseq' : 'eseq',
                 'effect_replace'=> !empty($r['effect_replace']),
                 'effect_window' => !empty($r['effect_window']),
-                'note'          => mb_substr(trim((string)($r['note'] ?? '')), 0, 120),
+                'note'          => sm_cut(trim((string)($r['note'] ?? '')), 120),
             ];
         }
         $wc['rules'] = $rules;
