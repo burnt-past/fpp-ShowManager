@@ -1,5 +1,8 @@
 # FPP 10 test VM
 
+> **On Windows, or just want it running quickly?** Use [../fpp10-docker](../fpp10-docker/README.md)
+> instead: FPP's official 10.6 image, no compiling and no VirtualBox.
+
 A throwaway **Debian 13 + FPP 10** virtual machine with this plugin already
 installed, so you can smoke-test fpp-ShowManager against FPP 10 before touching
 the real show controller. Debian 13 is FPP 10's clean x86 target (Ubuntu 24.04
