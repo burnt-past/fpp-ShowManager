@@ -78,7 +78,17 @@ chown -R fpp:fpp /home/fpp/media/plugins
 
 # --- 5. Bring services up -----------------------------------------------------
 log "Starting FPP services"
-systemctl enable --now apache2 2>/dev/null || true
+# FPP's web UI only answers the box itself until this file opens it up. FPP
+# writes it at boot (src/boot/FPPINIT_Config.cpp setupApache), so straight after
+# an install every page is "403 Forbidden" from your PC. Same content as FPP's;
+# an existing file (e.g. you set a UI password) is left alone.
+UICONF=/home/fpp/media/config/ui-password-config.conf
+if [ ! -s "$UICONF" ]; then
+  printf '<RequireAny>\n  Require all granted\n</RequireAny>\n\nSetEnvIf Host ^ LOCAL_PROTECT=0\n' > "$UICONF"
+  chown fpp:fpp "$UICONF"
+fi
+systemctl enable apache2 2>/dev/null || true
+systemctl restart apache2 || true
 systemctl enable fppd 2>/dev/null || true
 systemctl restart fppd || true       # restart so it loads fpp-brightness
 # Start our daemons now; on subsequent boots FPP's postStart hook launches them.
@@ -93,6 +103,7 @@ log "Status"
 check() { if eval "$2" >/dev/null 2>&1; then echo "  OK    $1"; else echo "  FAIL  $1"; fi; }
 check "Apache web server"            "systemctl is-active apache2"
 check "fppd (the FPP player)"        "pgrep -x fppd"
+check "Web UI opens from your PC"    "grep -qE 'all granted|valid-user' $UICONF"
 check "FPP API answers"              "curl -fsS -m 10 http://localhost/api/fppd/status"
 check "fpp-brightness built"         "ls /home/fpp/media/plugins/fpp-brightness/libfpp-brightness.so"
 check "Show Manager plugin linked"   "test -f $PLUGIN_DIR/ajax.php"

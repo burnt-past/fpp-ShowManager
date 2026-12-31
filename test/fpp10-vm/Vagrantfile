@@ -39,4 +39,13 @@ Vagrant.configure("2") do |config|
 
   config.vm.provision "shell", path: "provision.sh",
     env: { "FPP_BRANCH" => ENV.fetch("FPP_BRANCH", "v10.6") }
+
+  # On every later boot: the shared folder mounts after fppd has started, so
+  # FPP's postStart hook can't find the plugin yet. Start its daemons here.
+  config.vm.provision "shell", run: "always", inline: <<-SHELL
+    if ! pgrep -f '[s]how_scheduler.py' >/dev/null; then
+      sudo -u fpp setsid bash /home/fpp/media/plugins/fpp-ShowManager/scripts/restart_daemons.sh >/dev/null 2>&1 </dev/null
+      echo "Show Manager daemons started"
+    fi
+  SHELL
 end
