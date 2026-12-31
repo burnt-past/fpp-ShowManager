@@ -22,20 +22,30 @@ fi
 dpkg --configure -a || true
 
 # --- 1. FPP 10 (only if not already installed) -------------------------------
-# A marker (not just /opt/fpp existing) records a finished install, so a run
-# that failed part-way is retried from scratch on the next `vagrant provision`.
-MARKER=/opt/fpp/.showmanager-vm-installed
-if [ ! -f "$MARKER" ]; then
-  log "Installing FPP ${FPP_BRANCH} — this compiles fppd and takes 20-40 min"
-  rm -rf /opt/fpp
+# "Installed" means the compile produced fppd AND the installer reached its last
+# step (writing the Apache content policy). Judge by those results, not by the
+# installer's exit code: on a desktop install it ends by copying a log that only
+# exists when it was started from /root, so it can exit non-zero after a
+# complete install. A run that really failed part-way is retried from scratch.
+fpp_installed() {
+  [ -x /opt/fpp/src/fppd ] && [ -f /home/fpp/media/config/csp_allowed_domains.json ]
+}
+if fpp_installed; then
+  log "FPP already installed at /opt/fpp — skipping compile"
+else
+  log "Installing FPP ${FPP_BRANCH} — this compiles fppd and can take 10-40 min"
+  rm -rf /opt/fpp /home/fpp/media/config/csp_allowed_domains.json
   apt-get update -qq
   apt-get install -yq git ca-certificates
   git clone --depth 1 --branch "${FPP_BRANCH}" https://github.com/FalconChristmas/fpp /opt/fpp
+  touch /root/FPP_Install.log      # the log its final step expects to copy
   # Desktop mode (auto-detected on a generic VM) skips host network reconfig.
-  yes | bash /opt/fpp/SD/FPP_Install.sh --branch "${FPP_BRANCH}"
-  touch "$MARKER"
-else
-  log "FPP already installed at /opt/fpp — skipping compile"
+  # (`yes` dies of SIGPIPE when the installer finishes, hence the || true.)
+  yes | bash /opt/fpp/SD/FPP_Install.sh --branch "${FPP_BRANCH}" || true
+  if ! fpp_installed; then
+    log "FPP install did NOT complete — see the errors above"
+    exit 1
+  fi
 fi
 
 # --- 2. Make sure the fpp user + media tree exist ----------------------------
@@ -56,15 +66,36 @@ if [ ! -d /home/fpp/media/plugins/fpp-brightness ]; then
   git clone --depth 1 https://github.com/FalconChristmas/fpp-brightness \
     /home/fpp/media/plugins/fpp-brightness || echo "(fpp-brightness clone skipped)"
 fi
+# It's a compiled plugin: cloning alone does nothing until it's built.
+if [ -d /home/fpp/media/plugins/fpp-brightness ]; then
+  SRCDIR=/opt/fpp/src bash /home/fpp/media/plugins/fpp-brightness/scripts/fpp_install.sh \
+    || echo "(fpp-brightness build FAILED — brightness fades won't work in this VM)"
+fi
 chown -R fpp:fpp /home/fpp/media/plugins
 
 # --- 5. Bring services up -----------------------------------------------------
 log "Starting FPP services"
 systemctl enable --now apache2 2>/dev/null || true
-systemctl enable --now fppd 2>/dev/null || systemctl restart fppd 2>/dev/null || true
+systemctl enable fppd 2>/dev/null || true
+systemctl restart fppd || true       # restart so it loads fpp-brightness
 # Start our daemons now; on subsequent boots FPP's postStart hook launches them.
-sudo -u fpp bash "$PLUGIN_DIR/scripts/restart_daemons.sh" 2>/dev/null || \
-  bash "$PLUGIN_DIR/scripts/restart_daemons.sh" 2>/dev/null || true
+# Detached with output closed, so they don't hold this provisioning session open.
+sudo -u fpp mkdir -p /home/fpp/media/logs 2>/dev/null || true
+chown fpp:fpp /home/fpp/media/logs /home/fpp/media/config
+sudo -u fpp setsid bash "$PLUGIN_DIR/scripts/restart_daemons.sh" >/dev/null 2>&1 </dev/null || true
+sleep 8
+
+# --- 6. Say what is actually running -----------------------------------------
+log "Status"
+check() { if eval "$2" >/dev/null 2>&1; then echo "  OK    $1"; else echo "  FAIL  $1"; fi; }
+check "Apache web server"            "systemctl is-active apache2"
+check "fppd (the FPP player)"        "pgrep -x fppd"
+check "FPP API answers"              "curl -fsS -m 10 http://localhost/api/fppd/status"
+check "fpp-brightness built"         "ls /home/fpp/media/plugins/fpp-brightness/libfpp-brightness.so"
+check "Show Manager plugin linked"   "test -f $PLUGIN_DIR/ajax.php"
+check "show_scheduler.py running"    "pgrep -f '[s]how_scheduler.py'"
+check "xr18_bridge.py running"       "pgrep -f '[x]r18_bridge.py'"
+check "weather_ble.py running"       "pgrep -f '[w]eather_ble.py'"
 
 log "Done. Open http://localhost:8080/  (Status/Control -> Plugins -> Show Manager)"
-echo "If the UI 500s or fppd isn't up yet, run:  vagrant reload"
+echo "Any FAIL above: run  vagrant reload  once, then check again with  vagrant provision"
