@@ -60,8 +60,11 @@ if [ ! -e "$PLUGIN_DIR" ]; then
 fi
 chown -h fpp:fpp "$PLUGIN_DIR" 2>/dev/null || true
 
-# --- 4. Announcement playback + the optional brightness-fade plugin ----------
+# --- 4. Announcement playback, weather reader + brightness-fade plugin --------
 apt-get install -yq ffmpeg mpg123 || true
+# Bluetooth library for weather_ble.py. The VM has no Bluetooth radio, so the
+# reader just idles here, but it should start.
+apt-get install -yq python3-bleak || echo "(python3-bleak install FAILED — weather reader won't start)"
 if [ ! -d /home/fpp/media/plugins/fpp-brightness ]; then
   git clone --depth 1 https://github.com/FalconChristmas/fpp-brightness \
     /home/fpp/media/plugins/fpp-brightness || echo "(fpp-brightness clone skipped)"
