@@ -1,0 +1,10 @@
+# Keep LF line endings in every text file, even on Windows checkouts.
+# The scripts here run on Linux (the FPP box, the test VM); a CRLF checkout
+# breaks them ("$'\r': command not found", "bad interpreter").
+* text=auto eol=lf
+*.mp3 binary
+*.wav binary
+*.ogg binary
+*.png binary
+*.jpg binary
+*.ico binary

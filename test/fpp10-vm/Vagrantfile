@@ -12,7 +12,11 @@
 # libsdl3-dev, which FPP 10's installer needs).
 
 Vagrant.configure("2") do |config|
-  config.vm.box = "debian/trixie64"          # Debian 13; fallback: "bento/debian-13"
+  # Debian 13. bento's box ships VirtualBox Guest Additions, so the shared
+  # folder below works on Windows/macOS hosts (the official debian/* boxes
+  # don't, and fall back to rsync, which Windows lacks). Override with
+  # VAGRANT_BOX=... if this box name ever changes.
+  config.vm.box = ENV.fetch("VAGRANT_BOX", "bento/debian-13")
   config.vm.hostname = "fpp10-test"
 
   # FPP web UI -> http://localhost:8080 ; dedicated schedule-feed port -> 8088
@@ -20,7 +24,10 @@ Vagrant.configure("2") do |config|
   config.vm.network "forwarded_port", guest: 8088, host: 8088, auto_correct: true
 
   # This plugin checkout (repo root is two levels up) -> mounted in the VM.
-  config.vm.synced_folder "../..", "/srv/fpp-showmanager-src"
+  # World-readable/writable: the plugin's daemons run as the `fpp` user, which
+  # doesn't exist yet when the folder is mounted.
+  config.vm.synced_folder "../..", "/srv/fpp-showmanager-src",
+    mount_options: ["dmode=777", "fmode=777"]
 
   config.vm.provider "virtualbox" do |vb|
     vb.name   = "fpp10-showmanager-test"
@@ -31,5 +38,5 @@ Vagrant.configure("2") do |config|
   # config.vm.provider "libvirt" do |lv| lv.cpus = 4; lv.memory = 4096 end
 
   config.vm.provision "shell", path: "provision.sh",
-    env: { "FPP_BRANCH" => ENV.fetch("FPP_BRANCH", "v10.1") }
+    env: { "FPP_BRANCH" => ENV.fetch("FPP_BRANCH", "v10.6") }
 end

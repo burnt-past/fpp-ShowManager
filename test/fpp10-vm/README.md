@@ -20,7 +20,7 @@ vagrant up                       # first boot compiles FPP 10 — be patient
 ```
 
 Then open **http://localhost:8080/** → **Status/Control → Plugins → Show
-Manager**. (Pin to a different FPP version with `FPP_BRANCH=v10.0 vagrant up`.)
+Manager**. (It builds FPP 10.6 by default. Pin another version with `FPP_BRANCH=v10.5 vagrant up`, or on Windows PowerShell `$env:FPP_BRANCH='v10.5'; vagrant up`.)
 
 The dedicated schedule-feed port is forwarded too, so once you enable it on the
 Website Link card you can hit **http://localhost:8088/?key=...** from your host.

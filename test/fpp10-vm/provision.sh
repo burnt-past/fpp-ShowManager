@@ -3,7 +3,7 @@
 # Idempotent: the slow FPP compile only runs once.
 set -euo pipefail
 
-FPP_BRANCH="${FPP_BRANCH:-v10.1}"
+FPP_BRANCH="${FPP_BRANCH:-v10.6}"   # 10.6+ has the time-zone fix
 SRC="/srv/fpp-showmanager-src"                       # this plugin checkout (synced)
 PLUGIN_DIR="/home/fpp/media/plugins/fpp-ShowManager"
 log() { echo -e "\n=== $* ===\n"; }
