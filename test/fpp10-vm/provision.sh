@@ -15,7 +15,7 @@ log() { echo -e "\n=== $* ===\n"; }
 # nobody can answer. Point it at this VM's boot disk, then finish any package
 # setup a previous failed run left half-done.
 export DEBIAN_FRONTEND=noninteractive
-ROOTDISK="/dev/$(lsblk -ndo NAME,TYPE | awk '$2=="disk"{print $1; exit}')"   # the VM's (only) disk
+ROOTDISK="/dev/$(lsblk -ndo NAME,TYPE | awk '$2=="disk" && $1 !~ /^(zram|loop|ram)/{print $1; exit}')"   # the VM's (only) disk
 if [ -b "$ROOTDISK" ]; then
   echo "grub-pc grub-pc/install_devices multiselect $ROOTDISK" | debconf-set-selections
 fi
