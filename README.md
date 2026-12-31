@@ -45,6 +45,7 @@ Targets **FPP 9.4+**.
 - **Website link** — serve a small JSON feed of tonight's show times and a status banner to an external site. The site fetches it **server‑to‑server** through a tunnel (visitors never touch the box), guarded by an **unguessable key** that never reaches a browser; a **push‑to‑static‑host** mode is also available. Show times only — no settings or secrets — and no hostnames or credentials are baked into the plugin. See [docs/website-integration.md](docs/website-integration.md).
 - **Weather rules** — reads a Shelly BLU WS90 weather station locally over Bluetooth (BTHome, no cloud) and acts on it: skip shows in high wind or rain, hold until it's dark, adjust brightness or start a background effect by ambient light or weather, and flip the website to *paused* with a note. Monitor mode shows what it would do before you enforce it. See [docs/weather.md](docs/weather.md).
 - **Fixture locks** — replaces FPP‑scheduler command entries for lock‑on fixtures: each lock holds its models (solid color) or any FPP command on during a clock or sunset/sunrise window, runs its off command when the window ends, and is re‑applied after an fppd restart or reboot. See [docs/fixtures.md](docs/fixtures.md).
+- **Panel on FPP's home page** (optional, off by default) — what's playing, the next show, weather holds, and Run / Stop / Disable at the top of FPP's own status page. Turn it on under **System → FPP Home Page**.
 - **Kiosk** — the wall‑tablet control surface described above.
 - **Robust by design** — a single‑instance lock prevents duplicate schedulers; each thread catches its own exceptions; a watchdog clears stale coordination flags; logs rotate automatically; feeds auto‑reconnect. The plugin also re‑enables FPP's native scheduler when its schedule is empty, clearing the "FPP Scheduler is disabled" warning.
 
@@ -113,6 +114,7 @@ Stored in `/home/fpp/media/config/`:
 | `ShowManagerSchedule.config` | Calendar entries (shows, rules, blackouts) |
 | `ShowManagerBackground.config` | Background music + effect windows |
 | `ShowManagerLocks.config` | Fixture locks (Fixtures tab) |
+| `ShowManagerHome.config` | Whether the panel shows on FPP's home page |
 | `ShowManagerWeather.config` | Weather station and rules |
 | `ShowManagerAnnouncements.config` | Announcement, ducking, and brightness settings |
 | `ShowManagerOverrides.config` | Kiosk "disable system until…" state |

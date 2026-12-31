@@ -277,6 +277,15 @@ function sm_locks_cfg($settings) {
     $c = file_exists($f) ? (json_decode(file_get_contents($f), true) ?: []) : [];
     return $c + ['locks' => []];
 }
+// How many fixture locks exist and the names of those on now (null = none set up).
+function sm_locks_summary($settings) {
+    $lc = sm_locks_cfg($settings);
+    if (!$lc['locks']) return null;
+    $st = json_decode(@file_get_contents('/tmp/showmanager_locks_state.json') ?: 'null', true);
+    $on = [];
+    foreach ($lc['locks'] as $l) if (!empty($st['locks'][$l['id']]['on'])) $on[] = $l['name'] ?: 'Lock';
+    return ['total' => count($lc['locks']), 'on' => $on];
+}
 function sm_lock_point($p) {
     $p = is_array($p) ? $p : [];
     $type = $p['type'] ?? 'time';
@@ -566,14 +575,7 @@ switch ($_GET['action'] ?? '') {
             'announce_vol'      => isset($hwcfg['announce_vol']) ? (float)$hwcfg['announce_vol'] : 0.75,
             'running_effects'   => sm_running_effects(),
             'weather'           => sm_weather_summary($settings),
-            'locks'             => (function () use ($settings) {
-                $lc = sm_locks_cfg($settings);
-                if (!$lc['locks']) return null;
-                $st = json_decode(@file_get_contents('/tmp/showmanager_locks_state.json') ?: 'null', true);
-                $on = [];
-                foreach ($lc['locks'] as $l) if (!empty($st['locks'][$l['id']]['on'])) $on[] = $l['name'] ?: 'Lock';
-                return ['total' => count($lc['locks']), 'on' => $on];
-            })(),
+            'locks'             => sm_locks_summary($settings),
         ]);
         break;
 
@@ -1481,6 +1483,63 @@ switch ($_GET['action'] ?? '') {
         $cmd = $c ? (($body['which'] ?? 'on') === 'off' ? $c['off'] : $c['on']) : null;
         if (!$cmd) { http_response_code(400); echo json_encode(['error' => 'Nothing to run — pick a model or command first']); break; }
         echo json_encode(sm_fpp_command($cmd) + ['command' => $cmd]);
+        break;
+
+    case 'home_status':
+        // Everything the panel on FPP's home page (home.php) shows, in one call.
+        $now  = time();
+        $ctx  = stream_context_create(['http' => ['timeout' => 3, 'ignore_errors' => true]]);
+        $fs   = json_decode(@file_get_contents('http://localhost/api/fppd/status', false, $ctx) ?: 'null', true);
+        $bgF  = $settings['configDirectory'] . '/ShowManagerBackground.config';
+        $bgc  = file_exists($bgF) ? (json_decode(file_get_contents($bgF), true) ?: []) : [];
+        $curPl = is_array($fs) ? (string)($fs['current_playlist']['playlist'] ?? '') : '';
+        if (!is_array($fs) || !isset($fs['status']))  $playing = 'unknown';
+        elseif ((int)$fs['status'] === 0)             $playing = 'idle';
+        else $playing = ($curPl !== '' && $curPl === ($bgc['music']['playlist'] ?? '')) ? 'music' : 'show';
+        $item = pathinfo((string)($fs['current_song'] ?? '') ?: (string)($fs['current_sequence'] ?? ''), PATHINFO_FILENAME);
+
+        $tz    = sm_local_tz();
+        $today = (new DateTime('@' . $now))->setTimezone($tz)->format('Y-m-d');
+        $tmrw  = (new DateTime('@' . $now))->setTimezone($tz)->modify('+1 day')->format('Y-m-d');
+        $next = []; $left = 0;
+        foreach (sm_build_public_schedule($settings, $schedule)['shows'] as $s) {
+            $dt = new DateTime($s['start']);
+            if ($dt->getTimestamp() <= $now) continue;
+            $day = $dt->format('Y-m-d');
+            if ($day === $today) $left++;
+            if (count($next) < 1) $next[] = ['ts' => $dt->getTimestamp(), 'name' => $s['name'],
+                'label' => ($day === $today ? 'Today' : ($day === $tmrw ? 'Tomorrow' : $dt->format('D, M j'))) . ' at ' . $dt->format('g:i A')];
+        }
+        $ovF = $settings['configDirectory'] . '/ShowManagerOverrides.config';
+        $ov  = file_exists($ovF) ? (json_decode(file_get_contents($ovF), true) ?: []) : [];
+        $du  = strtotime($ov['disabled_until'] ?? '') ?: 0;
+        $pls = array_map(fn($f) => basename($f, '.json'), glob('/home/fpp/media/playlists/*.json') ?: []);
+        natcasesort($pls);
+        echo json_encode([
+            'now'            => $now,
+            'scheduler'      => (int)shell_exec('pgrep -fc "[s]how_scheduler.py" 2>/dev/null') > 0,
+            'playing'        => $playing,
+            'now_playing'    => implode(' · ', array_unique(array_filter([$item, $curPl]))),
+            'next'           => $next,
+            'today_left'     => $left,
+            'disabled_label' => $du > $now ? (new DateTime('@' . $du))->setTimezone($tz)->format('g:i A') : '',
+            'weather'        => sm_weather_summary($settings),
+            'locks'          => sm_locks_summary($settings),
+            'playlists'      => array_values($pls),
+        ]);
+        break;
+
+    case 'get_home':
+        $hf = $settings['configDirectory'] . '/ShowManagerHome.config';
+        $h  = file_exists($hf) ? (json_decode(file_get_contents($hf), true) ?: []) : [];
+        echo json_encode(['panel' => !empty($h['panel'])]);
+        break;
+
+    case 'save_home':
+        $body = json_decode(file_get_contents('php://input'), true) ?: [];
+        $ok = @file_put_contents($settings['configDirectory'] . '/ShowManagerHome.config',
+                                 json_encode(['panel' => !empty($body['panel'])], JSON_PRETTY_PRINT));
+        echo json_encode($ok === false ? ['error' => 'could not write the settings file'] : ['ok' => true]);
         break;
 
     default:

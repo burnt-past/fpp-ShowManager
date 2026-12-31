@@ -160,6 +160,20 @@ Managed by the **Fixtures** tab; see [fixtures.md](fixtures.md).
 
 ---
 
+## ShowManagerHome.config — Panel on FPP's home page
+
+`{ "panel": true }` shows a Show Manager panel at the top of FPP's own home
+page; missing or `false` leaves the page alone. Set by **System → FPP Home
+Page**.
+
+FPP has no official way for a plugin to add to that page. `menu.inc`, which FPP
+includes in every page's menu, adds `home.php` (a script) on the home page only,
+and that draws the panel from `ajax.php?action=home_status`. If Show Manager
+doesn't answer, no panel is added. If a future FPP version changes how plugin
+menus work, the panel may stop appearing; nothing else depends on it.
+
+---
+
 ## ShowManagerAnnouncements.config — Announcements, ducking & lighting
 
 Managed by the **Announcements** tab.

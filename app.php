@@ -1773,6 +1773,12 @@ function loadSystem(){
       </div>
       <div class="sm-hint" style="margin-top:10px">A backup of the current schedule is saved first.</div>
     </div>
+    <div class="sm-card">
+      <div class="sm-ct" style="margin-bottom:6px">FPP Home Page</div>
+      <p style="font-size:12px;color:var(--sub);margin:0 0 12px">Adds a Show Manager panel to the top of FPP's own home page: what's playing, the next show, weather holds, and Run, Stop and Disable. FPP's controls stay below it.</p>
+      <label style="display:flex;align-items:center;gap:8px;font-weight:600"><input type="checkbox" id="sm-home-panel" disabled onchange="saveHome(this)">Show the panel on FPP's home page</label>
+      <div class="sm-hint" style="margin-top:10px"><a href="index.php">Open FPP's home page</a> to see it.</div>
+    </div>
   </div>
   <div class="sm-card" style="margin-top:16px">
     <div id="sm-publish"><div class="sm-skel" style="height:160px;max-width:760px;margin:0 auto"></div></div>
@@ -1780,6 +1786,12 @@ function loadSystem(){
   runDiag();
   loadDropbox();
   loadPublish();
+  fetch(AJAX+'&action=get_home').then(r=>r.json()).then(j=>{const c=document.getElementById('sm-home-panel');if(c){c.checked=!!j.panel;c.disabled=false;}}).catch(()=>{});
+}
+async function saveHome(c){
+  const j=await fetch(AJAX+'&action=save_home',{method:'POST',body:JSON.stringify({panel:c.checked})}).then(r=>r.json()).catch(()=>({error:'Could not save'}));
+  if(j.ok)toast(c.checked?'Panel is on — open FPP\'s home page to see it':'Panel is off','ok');
+  else{c.checked=!c.checked;toast(j.error||'Could not save','err');}
 }
 function importBlackouts(input,remove){
   const file=input.files&&input.files[0];
