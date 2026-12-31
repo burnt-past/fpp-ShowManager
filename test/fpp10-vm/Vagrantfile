@@ -3,19 +3,15 @@
 #   cd test/fpp10-vm && vagrant up          # first boot compiles FPP (~20-40 min)
 #   open http://localhost:8080/             # FPP UI  -> Status/Control -> Plugins -> Show Manager
 #
-# The plugin repo (this checkout) is mounted into the VM and symlinked into
-# FPP's plugin directory, so edits on your machine are live in the VM — just
-# re-run the daemons (see README) or `vagrant reload`.
+# The VM installs the plugin from GitHub (main), as a real player would.
+# `vagrant provision` updates it to the latest pushed version.
 #
 # Requires: VirtualBox (or libvirt) + Vagrant on your machine. Debian 13 is
 # FPP 10's clean x86 target; Ubuntu 24.04 is NOT used here (it lacks
 # libsdl3-dev, which FPP 10's installer needs).
 
 Vagrant.configure("2") do |config|
-  # Debian 13. bento's box ships VirtualBox Guest Additions, so the shared
-  # folder below works on Windows/macOS hosts (the official debian/* boxes
-  # don't, and fall back to rsync, which Windows lacks). Override with
-  # VAGRANT_BOX=... if this box name ever changes.
+  # Debian 13. Override with VAGRANT_BOX=... if this box name ever changes.
   config.vm.box = ENV.fetch("VAGRANT_BOX", "bento/debian-13")
   config.vm.hostname = "fpp10-test"
 
@@ -23,11 +19,9 @@ Vagrant.configure("2") do |config|
   config.vm.network "forwarded_port", guest: 80,   host: 8080, auto_correct: true
   config.vm.network "forwarded_port", guest: 8088, host: 8088, auto_correct: true
 
-  # This plugin checkout (repo root is two levels up) -> mounted in the VM.
-  # World-readable/writable: the plugin's daemons run as the `fpp` user, which
-  # doesn't exist yet when the folder is mounted.
-  config.vm.synced_folder "../..", "/srv/fpp-showmanager-src",
-    mount_options: ["dmode=777", "fmode=777"]
+  # No shared folders: the VM installs the plugin from GitHub like a real
+  # player (see provision.sh, step 3, for why).
+  config.vm.synced_folder ".", "/vagrant", disabled: true
 
   config.vm.provider "virtualbox" do |vb|
     vb.name   = "fpp10-showmanager-test"
@@ -39,13 +33,4 @@ Vagrant.configure("2") do |config|
 
   config.vm.provision "shell", path: "provision.sh",
     env: { "FPP_BRANCH" => ENV.fetch("FPP_BRANCH", "v10.6") }
-
-  # On every later boot: the shared folder mounts after fppd has started, so
-  # FPP's postStart hook can't find the plugin yet. Start its daemons here.
-  config.vm.provision "shell", run: "always", inline: <<-SHELL
-    if ! pgrep -f '[s]how_scheduler.py' >/dev/null; then
-      sudo -u fpp setsid bash /home/fpp/media/plugins/fpp-ShowManager/scripts/restart_daemons.sh >/dev/null 2>&1 </dev/null
-      echo "Show Manager daemons started"
-    fi
-  SHELL
 end

@@ -4,7 +4,8 @@
 set -euo pipefail
 
 FPP_BRANCH="${FPP_BRANCH:-v10.6}"   # 10.6+ has the time-zone fix
-SRC="/srv/fpp-showmanager-src"                       # this plugin checkout (synced)
+PLUGIN_URL="https://github.com/burnt-past/fpp-ShowManager.git"
+PLUGIN_BRANCH="${PLUGIN_BRANCH:-main}"
 PLUGIN_DIR="/home/fpp/media/plugins/fpp-ShowManager"
 log() { echo -e "\n=== $* ===\n"; }
 
@@ -52,13 +53,19 @@ fi
 id fpp >/dev/null 2>&1 || useradd -m -d /home/fpp fpp
 mkdir -p /home/fpp/media/plugins /home/fpp/media/config /home/fpp/media/logs
 
-# --- 3. Symlink THIS plugin checkout into FPP's plugin dir --------------------
-# A symlink keeps your local edits live in the VM.
-if [ ! -e "$PLUGIN_DIR" ]; then
-  ln -s "$SRC" "$PLUGIN_DIR"
-  log "Linked $SRC -> $PLUGIN_DIR"
+# --- 3. Install the plugin from GitHub, the way a real player does -----------
+# Its own clone, NOT a link to the shared folder on your PC: FPP runs git in
+# each plugin's folder (update checks, and Update can reset/clean it), which is
+# very slow over a VirtualBox share and could discard files in your checkout.
+[ -L "$PLUGIN_DIR" ] && rm "$PLUGIN_DIR"             # link made by older versions of this script
+chown fpp:fpp /home/fpp/media/plugins
+if [ ! -d "$PLUGIN_DIR/.git" ]; then
+  log "Installing Show Manager from ${PLUGIN_URL}"
+  sudo -u fpp git clone --branch "$PLUGIN_BRANCH" "$PLUGIN_URL" "$PLUGIN_DIR"
+else
+  log "Updating Show Manager"
+  sudo -u fpp git -C "$PLUGIN_DIR" pull --ff-only || echo "(plugin update FAILED — keeping the installed version)"
 fi
-chown -h fpp:fpp "$PLUGIN_DIR" 2>/dev/null || true
 
 # --- 4. Announcement playback, weather reader + brightness-fade plugin --------
 apt-get install -yq ffmpeg mpg123 || true
@@ -115,7 +122,7 @@ check "Show Manager page loads"      "curl -fsS -m 20 '$PLUG&page=app.php' | gre
 check "Show Manager actions work"    "curl -fsS -m 20 '$PLUG&page=ajax.php&action=get_locks' | grep -q config"
 check "FPP API answers"              "curl -fsS -m 10 http://localhost/api/fppd/status"
 check "fpp-brightness built"         "ls /home/fpp/media/plugins/fpp-brightness/libfpp-brightness.so"
-check "Show Manager plugin linked"   "test -f $PLUGIN_DIR/ajax.php"
+check "Show Manager installed"       "test -f $PLUGIN_DIR/ajax.php"
 check "show_scheduler.py running"    "pgrep -f '[s]how_scheduler.py'"
 check "xr18_bridge.py running"       "pgrep -f '[x]r18_bridge.py'"
 check "weather_ble.py running"       "pgrep -f '[w]eather_ble.py'"

@@ -46,14 +46,15 @@ confirmed compatible from source:
 
 ## Iterating
 
-The repo is mounted at `/srv/fpp-showmanager-src` and symlinked into the plugin
-dir, so edits on your machine are live in the VM. After changing daemon code:
+The VM has its own copy of the plugin, installed from GitHub `main` exactly as
+on a real player. Push your change, then update the VM and restart the daemons:
 
 ```bash
-vagrant ssh -c 'sudo -u fpp /home/fpp/media/plugins/fpp-ShowManager/scripts/restart_daemons.sh'
+vagrant provision
 ```
 
-PHP/UI edits need no restart — just reload the page.
+To test another branch from a fresh VM, set `PLUGIN_BRANCH` inside
+`provision.sh`.
 
 ## Teardown
 
