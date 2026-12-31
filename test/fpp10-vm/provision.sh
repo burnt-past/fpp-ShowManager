@@ -8,15 +8,32 @@ SRC="/srv/fpp-showmanager-src"                       # this plugin checkout (syn
 PLUGIN_DIR="/home/fpp/media/plugins/fpp-ShowManager"
 log() { echo -e "\n=== $* ===\n"; }
 
+# --- 0. Pre-answer GRUB's install-disk question -------------------------------
+# Vagrant base boxes remember the disk GRUB was installed to when the box was
+# built; in your VM that disk has a different ID, so any grub-pc upgrade (FPP's
+# installer upgrades packages) stops to ask which disk to use, and fails when
+# nobody can answer. Point it at this VM's boot disk, then finish any package
+# setup a previous failed run left half-done.
+export DEBIAN_FRONTEND=noninteractive
+ROOTDISK="/dev/$(lsblk -ndo NAME,TYPE | awk '$2=="disk"{print $1; exit}')"   # the VM's (only) disk
+if [ -b "$ROOTDISK" ]; then
+  echo "grub-pc grub-pc/install_devices multiselect $ROOTDISK" | debconf-set-selections
+fi
+dpkg --configure -a || true
+
 # --- 1. FPP 10 (only if not already installed) -------------------------------
-if [ ! -d /opt/fpp ]; then
+# A marker (not just /opt/fpp existing) records a finished install, so a run
+# that failed part-way is retried from scratch on the next `vagrant provision`.
+MARKER=/opt/fpp/.showmanager-vm-installed
+if [ ! -f "$MARKER" ]; then
   log "Installing FPP ${FPP_BRANCH} — this compiles fppd and takes 20-40 min"
-  export DEBIAN_FRONTEND=noninteractive
+  rm -rf /opt/fpp
   apt-get update -qq
   apt-get install -yq git ca-certificates
   git clone --depth 1 --branch "${FPP_BRANCH}" https://github.com/FalconChristmas/fpp /opt/fpp
   # Desktop mode (auto-detected on a generic VM) skips host network reconfig.
   yes | bash /opt/fpp/SD/FPP_Install.sh --branch "${FPP_BRANCH}"
+  touch "$MARKER"
 else
   log "FPP already installed at /opt/fpp — skipping compile"
 fi
