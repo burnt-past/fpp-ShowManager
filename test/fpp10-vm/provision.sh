@@ -87,6 +87,11 @@ if [ ! -s "$UICONF" ]; then
   printf '<RequireAny>\n  Require all granted\n</RequireAny>\n\nSetEnvIf Host ^ LOCAL_PROTECT=0\n' > "$UICONF"
   chown fpp:fpp "$UICONF"
 fi
+# The installer reconfigures PHP to run as the fpp user, but PHP is already
+# running with its old settings; until it restarts, every page is a 503.
+for u in /lib/systemd/system/php*-fpm.service; do
+  systemctl restart "$(basename "$u")" || true
+done
 systemctl enable apache2 2>/dev/null || true
 systemctl restart apache2 || true
 systemctl enable fppd 2>/dev/null || true
@@ -100,10 +105,14 @@ sleep 8
 
 # --- 6. Say what is actually running -----------------------------------------
 log "Status"
-check() { if eval "$2" >/dev/null 2>&1; then echo "  OK    $1"; else echo "  FAIL  $1"; fi; }
+check() { if (set +o pipefail; eval "$2") >/dev/null 2>&1; then echo "  OK    $1"; else echo "  FAIL  $1"; fi; }
 check "Apache web server"            "systemctl is-active apache2"
 check "fppd (the FPP player)"        "pgrep -x fppd"
 check "Web UI opens from your PC"    "grep -qE 'all granted|valid-user' $UICONF"
+PLUG="http://localhost/plugin.php?plugin=fpp-ShowManager&nopage=1"
+check "FPP web pages load (PHP)"     "curl -fsSL -m 20 http://localhost/index.php"
+check "Show Manager page loads"      "curl -fsS -m 20 '$PLUG&page=app.php' | grep -q sm-tabs"
+check "Show Manager actions work"    "curl -fsS -m 20 '$PLUG&page=ajax.php&action=get_locks' | grep -q config"
 check "FPP API answers"              "curl -fsS -m 10 http://localhost/api/fppd/status"
 check "fpp-brightness built"         "ls /home/fpp/media/plugins/fpp-brightness/libfpp-brightness.so"
 check "Show Manager plugin linked"   "test -f $PLUGIN_DIR/ajax.php"
